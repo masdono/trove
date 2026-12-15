@@ -1,0 +1,371 @@
+name,status,feature,owner,mode,cases
+ACL,planned,F006,Protocol,standalone,refused
+ACL CAT,planned,F006,Protocol,standalone,refused
+ACL DELUSER,planned,F006,Protocol,standalone,refused
+ACL DRYRUN,planned,F006,Protocol,standalone,refused
+ACL GENPASS,planned,F006,Protocol,standalone,refused
+ACL GETUSER,planned,F006,Protocol,standalone,refused
+ACL HELP,planned,F006,Protocol,standalone,refused
+ACL LIST,planned,F006,Protocol,standalone,refused
+ACL LOAD,planned,F006,Protocol,standalone,refused
+ACL LOG,planned,F006,Protocol,standalone,refused
+ACL SAVE,planned,F006,Protocol,standalone,refused
+ACL SETUSER,planned,F006,Protocol,standalone,refused
+ACL USERS,planned,F006,Protocol,standalone,refused
+ACL WHOAMI,planned,F006,Protocol,standalone,refused
+APPEND,planned,F009,Engine,standalone,refused
+ASKING,planned,F014,Engine,standalone,refused
+AUTH,planned,F006,Protocol,standalone,refused
+BGREWRITEAOF,planned,F023,Storage,standalone,refused
+BGSAVE,planned,F023,Storage,standalone,refused
+BITCOUNT,planned,F012,Engine,standalone,refused
+BITFIELD,planned,F012,Engine,standalone,refused
+BITFIELD_RO,planned,F012,Engine,standalone,refused
+BITOP,planned,F012,Engine,standalone,refused
+BITPOS,planned,F012,Engine,standalone,refused
+BLMOVE,planned,F016,Engine,standalone,refused
+BLMPOP,planned,F016,Engine,standalone,refused
+BLPOP,planned,F016,Engine,standalone,refused
+BRPOP,planned,F016,Engine,standalone,refused
+BRPOPLPUSH,planned,F016,Engine,standalone,refused
+BZMPOP,planned,F016,Engine,standalone,refused
+BZPOPMAX,planned,F016,Engine,standalone,refused
+BZPOPMIN,planned,F016,Engine,standalone,refused
+CLIENT,planned,F007,Protocol,standalone,refused
+CLIENT CACHING,planned,F008,Protocol,standalone,refused
+CLIENT GETNAME,planned,F007,Protocol,standalone,refused
+CLIENT GETREDIR,planned,F008,Protocol,standalone,refused
+CLIENT HELP,planned,F007,Protocol,standalone,refused
+CLIENT ID,planned,F007,Protocol,standalone,refused
+CLIENT INFO,planned,F007,Protocol,standalone,refused
+CLIENT KILL,planned,F007,Protocol,standalone,refused
+CLIENT LIST,planned,F007,Protocol,standalone,refused
+CLIENT NO-EVICT,planned,F007,Protocol,standalone,refused
+CLIENT NO-TOUCH,planned,F007,Protocol,standalone,refused
+CLIENT PAUSE,planned,F007,Protocol,standalone,refused
+CLIENT REPLY,planned,F007,Protocol,standalone,refused
+CLIENT SETINFO,planned,F007,Protocol,standalone,refused
+CLIENT SETNAME,planned,F007,Protocol,standalone,refused
+CLIENT TRACKING,planned,F008,Protocol,standalone,refused
+CLIENT TRACKINGINFO,planned,F008,Protocol,standalone,refused
+CLIENT UNBLOCK,planned,F007,Protocol,standalone,refused
+CLIENT UNPAUSE,planned,F007,Protocol,standalone,refused
+CLUSTER,planned,F014,Engine,standalone,refused
+CLUSTER ADDSLOTS,planned,F014,Engine,standalone,refused
+CLUSTER ADDSLOTSRANGE,planned,F014,Engine,standalone,refused
+CLUSTER BUMPEPOCH,planned,F014,Engine,standalone,refused
+CLUSTER COUNT-FAILURE-REPORTS,planned,F014,Engine,standalone,refused
+CLUSTER COUNTKEYSINSLOT,planned,F014,Engine,standalone,refused
+CLUSTER DELSLOTS,planned,F014,Engine,standalone,refused
+CLUSTER DELSLOTSRANGE,planned,F014,Engine,standalone,refused
+CLUSTER FAILOVER,planned,F014,Engine,standalone,refused
+CLUSTER FLUSHSLOTS,planned,F014,Engine,standalone,refused
+CLUSTER FORGET,planned,F014,Engine,standalone,refused
+CLUSTER GETKEYSINSLOT,planned,F014,Engine,standalone,refused
+CLUSTER HELP,planned,F014,Engine,standalone,refused
+CLUSTER INFO,planned,F014,Engine,standalone,refused
+CLUSTER KEYSLOT,planned,F014,Engine,standalone,refused
+CLUSTER LINKS,planned,F014,Engine,standalone,refused
+CLUSTER MEET,planned,F014,Engine,standalone,refused
+CLUSTER MYID,planned,F014,Engine,standalone,refused
+CLUSTER MYSHARDID,planned,F014,Engine,standalone,refused
+CLUSTER NODES,planned,F014,Engine,standalone,refused
+CLUSTER REPLICAS,planned,F014,Engine,standalone,refused
+CLUSTER REPLICATE,planned,F014,Engine,standalone,refused
+CLUSTER RESET,planned,F014,Engine,standalone,refused
+CLUSTER SAVECONFIG,planned,F014,Engine,standalone,refused
+CLUSTER SET-CONFIG-EPOCH,planned,F014,Engine,standalone,refused
+CLUSTER SETSLOT,planned,F014,Engine,standalone,refused
+CLUSTER SHARDS,planned,F014,Engine,standalone,refused
+CLUSTER SLAVES,planned,F014,Engine,standalone,refused
+CLUSTER SLOTS,planned,F014,Engine,standalone,refused
+COMMAND,planned,F001,Platform,standalone,refused
+COMMAND COUNT,planned,F001,Platform,standalone,refused
+COMMAND DOCS,planned,F001,Platform,standalone,refused
+COMMAND GETKEYS,planned,F001,Platform,standalone,refused
+COMMAND GETKEYSANDFLAGS,planned,F001,Platform,standalone,refused
+COMMAND HELP,planned,F001,Platform,standalone,refused
+COMMAND INFO,planned,F001,Platform,standalone,refused
+COMMAND LIST,planned,F001,Platform,standalone,refused
+CONFIG,planned,F014,Engine,standalone,refused
+CONFIG GET,planned,F014,Engine,standalone,refused
+CONFIG HELP,planned,F014,Engine,standalone,refused
+CONFIG RESETSTAT,planned,F014,Engine,standalone,refused
+CONFIG REWRITE,planned,F014,Engine,standalone,refused
+CONFIG SET,planned,F014,Engine,standalone,refused
+COPY,planned,F009,Engine,standalone,refused
+DBSIZE,planned,F009,Engine,standalone,refused
+DEBUG,planned,F014,Engine,standalone,refused
+DECR,planned,F009,Engine,standalone,refused
+DECRBY,planned,F009,Engine,standalone,refused
+DEL,planned,F009,Engine,standalone,refused
+DISCARD,planned,F015,Engine,standalone,refused
+DUMP,planned,F009,Engine,standalone,refused
+ECHO,planned,F007,Protocol,standalone,refused
+EVAL,planned,F019,Runtime,standalone,refused
+EVAL_RO,planned,F019,Runtime,standalone,refused
+EVALSHA,planned,F020,Runtime,standalone,refused
+EVALSHA_RO,planned,F020,Runtime,standalone,refused
+EXEC,planned,F015,Engine,standalone,refused
+EXISTS,planned,F009,Engine,standalone,refused
+EXPIRE,planned,F027,Engine,standalone,refused
+EXPIREAT,planned,F027,Engine,standalone,refused
+EXPIRETIME,planned,F027,Engine,standalone,refused
+FAILOVER,planned,F035,Consensus,standalone,refused
+FCALL,planned,F022,Runtime,standalone,refused
+FCALL_RO,planned,F022,Runtime,standalone,refused
+FLUSHALL,planned,F009,Engine,standalone,refused
+FLUSHDB,planned,F009,Engine,standalone,refused
+FUNCTION,planned,F022,Runtime,standalone,refused
+FUNCTION DELETE,planned,F022,Runtime,standalone,refused
+FUNCTION DUMP,planned,F022,Runtime,standalone,refused
+FUNCTION FLUSH,planned,F022,Runtime,standalone,refused
+FUNCTION HELP,planned,F022,Runtime,standalone,refused
+FUNCTION KILL,planned,F022,Runtime,standalone,refused
+FUNCTION LIST,planned,F022,Runtime,standalone,refused
+FUNCTION LOAD,planned,F022,Runtime,standalone,refused
+FUNCTION RESTORE,planned,F022,Runtime,standalone,refused
+FUNCTION STATS,planned,F022,Runtime,standalone,refused
+GEOADD,planned,F011,Engine,standalone,refused
+GEODIST,planned,F011,Engine,standalone,refused
+GEOHASH,planned,F011,Engine,standalone,refused
+GEOPOS,planned,F011,Engine,standalone,refused
+GEORADIUS,planned,F011,Engine,standalone,refused
+GEORADIUS_RO,planned,F011,Engine,standalone,refused
+GEORADIUSBYMEMBER,planned,F011,Engine,standalone,refused
+GEORADIUSBYMEMBER_RO,planned,F011,Engine,standalone,refused
+GEOSEARCH,planned,F011,Engine,standalone,refused
+GEOSEARCHSTORE,planned,F011,Engine,standalone,refused
+GET,planned,F009,Engine,standalone,refused
+GETBIT,planned,F012,Engine,standalone,refused
+GETDEL,planned,F009,Engine,standalone,refused
+GETEX,planned,F009,Engine,standalone,refused
+GETRANGE,planned,F009,Engine,standalone,refused
+GETSET,planned,F009,Engine,standalone,refused
+HDEL,planned,F010,Engine,standalone,refused
+HELLO,planned,F005,Protocol,standalone,refused
+HEXISTS,planned,F010,Engine,standalone,refused
+HGET,planned,F010,Engine,standalone,refused
+HGETALL,planned,F010,Engine,standalone,refused
+HINCRBY,planned,F010,Engine,standalone,refused
+HINCRBYFLOAT,planned,F010,Engine,standalone,refused
+HKEYS,planned,F010,Engine,standalone,refused
+HLEN,planned,F010,Engine,standalone,refused
+HMGET,planned,F010,Engine,standalone,refused
+HMSET,planned,F010,Engine,standalone,refused
+HRANDFIELD,planned,F010,Engine,standalone,refused
+HSCAN,planned,F010,Engine,standalone,refused
+HSET,planned,F010,Engine,standalone,refused
+HSETNX,planned,F010,Engine,standalone,refused
+HSTRLEN,planned,F010,Engine,standalone,refused
+HVALS,planned,F010,Engine,standalone,refused
+INCR,planned,F009,Engine,standalone,refused
+INCRBY,planned,F009,Engine,standalone,refused
+INCRBYFLOAT,planned,F009,Engine,standalone,refused
+INFO,planned,F018,Engine,standalone,refused
+KEYS,planned,F009,Engine,standalone,refused
+LASTSAVE,planned,F023,Storage,standalone,refused
+LATENCY,planned,F018,Engine,standalone,refused
+LATENCY DOCTOR,planned,F018,Engine,standalone,refused
+LATENCY GRAPH,planned,F018,Engine,standalone,refused
+LATENCY HELP,planned,F018,Engine,standalone,refused
+LATENCY HISTOGRAM,planned,F018,Engine,standalone,refused
+LATENCY HISTORY,planned,F018,Engine,standalone,refused
+LATENCY LATEST,planned,F018,Engine,standalone,refused
+LATENCY RESET,planned,F018,Engine,standalone,refused
+LCS,planned,F009,Engine,standalone,refused
+LINDEX,planned,F010,Engine,standalone,refused
+LINSERT,planned,F010,Engine,standalone,refused
+LLEN,planned,F010,Engine,standalone,refused
+LMOVE,planned,F010,Engine,standalone,refused
+LMPOP,planned,F010,Engine,standalone,refused
+LOLWUT,planned,F014,Engine,standalone,refused
+LPOP,planned,F010,Engine,standalone,refused
+LPOS,planned,F010,Engine,standalone,refused
+LPUSH,planned,F010,Engine,standalone,refused
+LPUSHX,planned,F010,Engine,standalone,refused
+LRANGE,planned,F010,Engine,standalone,refused
+LREM,planned,F010,Engine,standalone,refused
+LSET,planned,F010,Engine,standalone,refused
+LTRIM,planned,F010,Engine,standalone,refused
+MEMORY,planned,F029,Engine,standalone,refused
+MEMORY DOCTOR,planned,F029,Engine,standalone,refused
+MEMORY HELP,planned,F029,Engine,standalone,refused
+MEMORY MALLOC-STATS,planned,F029,Engine,standalone,refused
+MEMORY PURGE,planned,F029,Engine,standalone,refused
+MEMORY STATS,planned,F029,Engine,standalone,refused
+MEMORY USAGE,planned,F029,Engine,standalone,refused
+MGET,planned,F009,Engine,standalone,refused
+MIGRATE,planned,F009,Engine,standalone,refused
+MODULE,planned,F014,Engine,standalone,refused
+MODULE HELP,planned,F014,Engine,standalone,refused
+MODULE LIST,planned,F014,Engine,standalone,refused
+MODULE LOAD,planned,F014,Engine,standalone,refused
+MODULE LOADEX,planned,F014,Engine,standalone,refused
+MODULE UNLOAD,planned,F014,Engine,standalone,refused
+MONITOR,planned,F018,Engine,standalone,refused
+MOVE,planned,F009,Engine,standalone,refused
+MSET,planned,F009,Engine,standalone,refused
+MSETNX,planned,F009,Engine,standalone,refused
+MULTI,planned,F015,Engine,standalone,refused
+OBJECT,planned,F014,Engine,standalone,refused
+OBJECT ENCODING,planned,F014,Engine,standalone,refused
+OBJECT FREQ,planned,F014,Engine,standalone,refused
+OBJECT HELP,planned,F014,Engine,standalone,refused
+OBJECT IDLETIME,planned,F014,Engine,standalone,refused
+OBJECT REFCOUNT,planned,F014,Engine,standalone,refused
+PERSIST,planned,F027,Engine,standalone,refused
+PEXPIRE,planned,F027,Engine,standalone,refused
+PEXPIREAT,planned,F027,Engine,standalone,refused
+PEXPIRETIME,planned,F027,Engine,standalone,refused
+PFADD,planned,F012,Engine,standalone,refused
+PFCOUNT,planned,F012,Engine,standalone,refused
+PFDEBUG,planned,F012,Engine,standalone,refused
+PFMERGE,planned,F012,Engine,standalone,refused
+PFSELFTEST,planned,F012,Engine,standalone,refused
+PING,planned,F007,Protocol,standalone,refused
+PSETEX,planned,F009,Engine,standalone,refused
+PSUBSCRIBE,planned,F017,Engine,standalone,refused
+PSYNC,planned,F035,Consensus,standalone,refused
+PTTL,planned,F027,Engine,standalone,refused
+PUBLISH,planned,F017,Engine,standalone,refused
+PUBSUB,planned,F017,Engine,standalone,refused
+PUBSUB CHANNELS,planned,F017,Engine,standalone,refused
+PUBSUB HELP,planned,F017,Engine,standalone,refused
+PUBSUB NUMPAT,planned,F017,Engine,standalone,refused
+PUBSUB NUMSUB,planned,F017,Engine,standalone,refused
+PUBSUB SHARDCHANNELS,planned,F017,Engine,standalone,refused
+PUBSUB SHARDNUMSUB,planned,F017,Engine,standalone,refused
+PUNSUBSCRIBE,planned,F017,Engine,standalone,refused
+QUIT,planned,F007,Protocol,standalone,refused
+RANDOMKEY,planned,F009,Engine,standalone,refused
+READONLY,planned,F014,Engine,standalone,refused
+READWRITE,planned,F014,Engine,standalone,refused
+RENAME,planned,F009,Engine,standalone,refused
+RENAMENX,planned,F009,Engine,standalone,refused
+REPLCONF,planned,F035,Consensus,standalone,refused
+REPLICAOF,planned,F035,Consensus,standalone,refused
+RESET,planned,F007,Protocol,standalone,refused
+RESTORE,planned,F009,Engine,standalone,refused
+RESTORE-ASKING,planned,F014,Engine,standalone,refused
+ROLE,planned,F035,Consensus,standalone,refused
+RPOP,planned,F010,Engine,standalone,refused
+RPOPLPUSH,planned,F010,Engine,standalone,refused
+RPUSH,planned,F010,Engine,standalone,refused
+RPUSHX,planned,F010,Engine,standalone,refused
+SADD,planned,F010,Engine,standalone,refused
+SAVE,planned,F023,Storage,standalone,refused
+SCAN,planned,F014,Engine,standalone,refused
+SCARD,planned,F010,Engine,standalone,refused
+SCRIPT,planned,F020,Runtime,standalone,refused
+SCRIPT DEBUG,planned,F020,Runtime,standalone,refused
+SCRIPT EXISTS,planned,F020,Runtime,standalone,refused
+SCRIPT FLUSH,planned,F020,Runtime,standalone,refused
+SCRIPT HELP,planned,F020,Runtime,standalone,refused
+SCRIPT KILL,planned,F020,Runtime,standalone,refused
+SCRIPT LOAD,planned,F020,Runtime,standalone,refused
+SDIFF,planned,F010,Engine,standalone,refused
+SDIFFSTORE,planned,F010,Engine,standalone,refused
+SELECT,planned,F007,Protocol,standalone,refused
+SET,planned,F009,Engine,standalone,refused
+SETBIT,planned,F012,Engine,standalone,refused
+SETEX,planned,F009,Engine,standalone,refused
+SETNX,planned,F009,Engine,standalone,refused
+SETRANGE,planned,F009,Engine,standalone,refused
+SHUTDOWN,planned,F014,Engine,standalone,refused
+SINTER,planned,F010,Engine,standalone,refused
+SINTERCARD,planned,F010,Engine,standalone,refused
+SINTERSTORE,planned,F010,Engine,standalone,refused
+SISMEMBER,planned,F010,Engine,standalone,refused
+SLAVEOF,planned,F035,Consensus,standalone,refused
+SLOWLOG,planned,F018,Engine,standalone,refused
+SLOWLOG GET,planned,F018,Engine,standalone,refused
+SLOWLOG HELP,planned,F018,Engine,standalone,refused
+SLOWLOG LEN,planned,F018,Engine,standalone,refused
+SLOWLOG RESET,planned,F018,Engine,standalone,refused
+SMEMBERS,planned,F010,Engine,standalone,refused
+SMISMEMBER,planned,F010,Engine,standalone,refused
+SMOVE,planned,F010,Engine,standalone,refused
+SORT,planned,F014,Engine,standalone,refused
+SORT_RO,planned,F014,Engine,standalone,refused
+SPOP,planned,F010,Engine,standalone,refused
+SPUBLISH,planned,F017,Engine,standalone,refused
+SRANDMEMBER,planned,F010,Engine,standalone,refused
+SREM,planned,F010,Engine,standalone,refused
+SSCAN,planned,F010,Engine,standalone,refused
+SSUBSCRIBE,planned,F017,Engine,standalone,refused
+STRLEN,planned,F009,Engine,standalone,refused
+SUBSCRIBE,planned,F017,Engine,standalone,refused
+SUBSTR,planned,F009,Engine,standalone,refused
+SUNION,planned,F010,Engine,standalone,refused
+SUNIONSTORE,planned,F010,Engine,standalone,refused
+SUNSUBSCRIBE,planned,F017,Engine,standalone,refused
+SWAPDB,planned,F009,Engine,standalone,refused
+SYNC,planned,F035,Consensus,standalone,refused
+TIME,planned,F014,Engine,standalone,refused
+TOUCH,planned,F009,Engine,standalone,refused
+TTL,planned,F027,Engine,standalone,refused
+TYPE,planned,F009,Engine,standalone,refused
+UNLINK,planned,F009,Engine,standalone,refused
+UNSUBSCRIBE,planned,F017,Engine,standalone,refused
+UNWATCH,planned,F015,Engine,standalone,refused
+WAIT,planned,F044,Protocol,standalone,refused
+WAITAOF,planned,F044,Protocol,standalone,refused
+WATCH,planned,F015,Engine,standalone,refused
+XACK,planned,F013,Engine,standalone,refused
+XADD,planned,F013,Engine,standalone,refused
+XAUTOCLAIM,planned,F013,Engine,standalone,refused
+XCLAIM,planned,F013,Engine,standalone,refused
+XDEL,planned,F013,Engine,standalone,refused
+XGROUP,planned,F013,Engine,standalone,refused
+XGROUP CREATE,planned,F013,Engine,standalone,refused
+XGROUP CREATECONSUMER,planned,F013,Engine,standalone,refused
+XGROUP DELCONSUMER,planned,F013,Engine,standalone,refused
+XGROUP DESTROY,planned,F013,Engine,standalone,refused
+XGROUP HELP,planned,F013,Engine,standalone,refused
+XGROUP SETID,planned,F013,Engine,standalone,refused
+XINFO,planned,F013,Engine,standalone,refused
+XINFO CONSUMERS,planned,F013,Engine,standalone,refused
+XINFO GROUPS,planned,F013,Engine,standalone,refused
+XINFO HELP,planned,F013,Engine,standalone,refused
+XINFO STREAM,planned,F013,Engine,standalone,refused
+XLEN,planned,F013,Engine,standalone,refused
+XPENDING,planned,F013,Engine,standalone,refused
+XRANGE,planned,F013,Engine,standalone,refused
+XREAD,planned,F013,Engine,standalone,refused
+XREADGROUP,planned,F013,Engine,standalone,refused
+XREVRANGE,planned,F013,Engine,standalone,refused
+XSETID,planned,F013,Engine,standalone,refused
+XTRIM,planned,F013,Engine,standalone,refused
+ZADD,planned,F011,Engine,standalone,refused
+ZCARD,planned,F011,Engine,standalone,refused
+ZCOUNT,planned,F011,Engine,standalone,refused
+ZDIFF,planned,F011,Engine,standalone,refused
+ZDIFFSTORE,planned,F011,Engine,standalone,refused
+ZINCRBY,planned,F011,Engine,standalone,refused
+ZINTER,planned,F011,Engine,standalone,refused
+ZINTERCARD,planned,F011,Engine,standalone,refused
+ZINTERSTORE,planned,F011,Engine,standalone,refused
+ZLEXCOUNT,planned,F011,Engine,standalone,refused
+ZMPOP,planned,F011,Engine,standalone,refused
+ZMSCORE,planned,F011,Engine,standalone,refused
+ZPOPMAX,planned,F011,Engine,standalone,refused
+ZPOPMIN,planned,F011,Engine,standalone,refused
+ZRANDMEMBER,planned,F011,Engine,standalone,refused
+ZRANGE,planned,F011,Engine,standalone,refused
+ZRANGEBYLEX,planned,F011,Engine,standalone,refused
+ZRANGEBYSCORE,planned,F011,Engine,standalone,refused
+ZRANGESTORE,planned,F011,Engine,standalone,refused
+ZRANK,planned,F011,Engine,standalone,refused
+ZREM,planned,F011,Engine,standalone,refused
+ZREMRANGEBYLEX,planned,F011,Engine,standalone,refused
+ZREMRANGEBYRANK,planned,F011,Engine,standalone,refused
+ZREMRANGEBYSCORE,planned,F011,Engine,standalone,refused
+ZREVRANGE,planned,F011,Engine,standalone,refused
+ZREVRANGEBYLEX,planned,F011,Engine,standalone,refused
+ZREVRANGEBYSCORE,planned,F011,Engine,standalone,refused
+ZREVRANK,planned,F011,Engine,standalone,refused
+ZSCAN,planned,F011,Engine,standalone,refused
+ZSCORE,planned,F011,Engine,standalone,refused
+ZUNION,planned,F011,Engine,standalone,refused
+ZUNIONSTORE,planned,F011,Engine,standalone,refused

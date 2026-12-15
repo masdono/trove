@@ -4,8 +4,8 @@
 docs/Trove_PRD\.md|docs/Trove_Delivery_Backlog\.csv	Redis 7\.2|Redis(?= (?:Lua|replication|compatibility|releases|deployments|protocol|persistence|family|connections|Cluster)\b)
 docs/Trove_PRD\.md|docs/Trove_Delivery_Backlog\.csv	redis\.(?:io|call|pcall|setresp)|redis-cli|redis-py|node-redis|StackExchange\.Redis
 src/crates/trove-protocol/src/.*	Redis (?:protocol|Protocol|wire protocol|[26]\.0\+)
-src/crates/trove-protocol/src/hello\.rs	redis
 src/crates/trove-protocol/src/types\.rs	redis_(?:version|git_sha1|git_dirty|build_id|mode)|BUSY Redis is busy running a script|LOADING Redis is loading the dataset in memory
 src/crates/trove-scripting/src/(?:runtime|sandbox)\.rs	redis
 src/crates/trove-storage/src/(?:eviction|keyspace)\.rs	add Redis' logarithmic|Like in Redis|Redis glob matching
 src/crates/.*\.rs	[Aa]s in Redis|[Ll]ike Redis|like in Redis
+src/crates/trove-test/src/oracle\.rs	redis:7\.2-alpine@sha256:[0-9a-f]{64}|pub struct Redis|impl Redis|impl Drop for Redis|-> Redis|Redis \{ port: 0, container \}|Redis::start\(None\)

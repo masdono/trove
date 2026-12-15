@@ -1,5 +1,3 @@
-//! Trove core crate - main integration point
+//! Trove core crate: what the server knows about the commands it supports
 
-pub mod server;
-
-pub use server::TroveServer;
+pub mod metadata;

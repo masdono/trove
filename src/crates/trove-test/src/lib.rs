@@ -1,7 +1,3 @@
-//! Trove test crate - test utilities
+//! Trove test crate: the reference server and the recording of its command list
 
-pub mod fixtures;
 pub mod oracle;
-pub mod differential;
-pub mod fault;
-pub mod contract;
