@@ -3,7 +3,8 @@
 //! The journal reads the file `FAULTS` in its folder before every append, sync and creation of a
 //! segment: `append=enospc|partial|hold`, `sync=eio|hold`, `create=enospc|hold`, one per line.
 //! `@2` after it means only the second such operation since the file changed. Replace the file by
-//! a rename. Every line that takes effect is added to `FAULTS.hit`.
+//! a rename. Every line that takes effect is added to `FAULTS.hit`; that means the operation was
+//! reached, not that it has failed yet, so tests that need the failure wait for `has_failed()`.
 //! A held operation goes on when its line is gone and fails when the line has become an error,
 //! whatever the number after `@` says by then. While the file also has `sync=hold`, an append
 //! error waits until a sync is held; the segment must have room for that append, because the

@@ -10,9 +10,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::eviction::{EvictionConfig, EvictionPolicy};
-use crate::expiry::{current_time_ms, Deadline};
+use crate::expiry::Deadline;
 use crate::journal::{Appended, Batch, BatchEntry, Journal, JournalError};
-use crate::value::TroveValue;
+use crate::value::{TroveValue, ValueType};
 
 /// Database index (0-15)
 pub type DbIndex = u8;
@@ -69,8 +69,8 @@ impl KeyEntry {
         entry
     }
 
-    pub fn is_expired(&self) -> bool {
-        self.expiry.is_some_and(|d| d.is_expired())
+    pub fn is_expired(&self, now: u64) -> bool {
+        self.expiry.is_some_and(|d| d.is_expired(now))
     }
 
     pub fn touch(&mut self) {
@@ -146,39 +146,42 @@ impl Database {
     }
 
     /// Get a live key and record the access for LRU/LFU
-    pub fn get(&self, key: &[u8]) -> Option<KeyEntry> {
+    pub fn get(&self, key: &[u8], now: u64) -> Option<KeyEntry> {
         let mut data = self.data.write();
-        let entry = data.keys.get_mut(key).filter(|e| !e.is_expired())?;
+        let entry = data.keys.get_mut(key).filter(|e| !e.is_expired(now))?;
         entry.touch();
         Some(entry.clone())
     }
 
     /// Get a live key without counting it as an access
-    pub fn peek(&self, key: &[u8]) -> Option<KeyEntry> {
-        self.data.read().keys.get(key).filter(|e| !e.is_expired()).cloned()
+    pub fn peek(&self, key: &[u8], now: u64) -> Option<KeyEntry> {
+        self.data.read().keys.get(key).filter(|e| !e.is_expired(now)).cloned()
     }
 
     /// Check if a live key exists
-    pub fn exists(&self, key: &[u8]) -> bool {
-        self.data.read().keys.get(key).is_some_and(|e| !e.is_expired())
+    pub fn exists(&self, key: &[u8], now: u64) -> bool {
+        self.data.read().keys.get(key).is_some_and(|e| !e.is_expired(now))
     }
 
-    /// Set a key. Not public: a write that skips `Keyspace::commit` is not journaled.
+    /// Set a key and return the old entry, expired or not, so the caller can account for it.
+    /// Not public: a write that skips `Keyspace::commit` is not journaled.
     pub(crate) fn set(&self, key: Bytes, entry: KeyEntry) -> Option<KeyEntry> {
-        self.data.write().insert(key, entry).filter(|e| !e.is_expired())
+        self.data.write().insert(key, entry)
     }
 
-    /// Delete a key. Not public, for the same reason as `set`.
+    /// Delete a key and return the old entry, expired or not. Not public, for the same reason as `set`.
     pub(crate) fn delete(&self, key: &[u8]) -> Option<KeyEntry> {
-        self.data.write().remove(key).filter(|e| !e.is_expired())
+        self.data.write().remove(key)
     }
 
-    /// Examine about `count` keys and return the live ones that match, plus the next cursor.
+    /// Examine about `count` keys and return the live ones that match the pattern and the type,
+    /// plus the next cursor. The pattern `*` is no pattern.
     ///
     /// The walk goes from the last position down to 0. Removing a key moves the last key
     /// into its place, and new keys go to the end, so a key that exists for the whole
     /// scan is never moved out of the part that is still to be visited.
-    pub fn scan(&self, cursor: u64, pattern: Option<&[u8]>, count: usize) -> (u64, Vec<Bytes>) {
+    pub fn scan(&self, cursor: u64, pattern: Option<&[u8]>, kind: Option<ValueType>, count: usize, now: u64) -> (u64, Vec<Bytes>) {
+        let pattern = pattern.filter(|p| *p != b"*");
         let data = self.data.read();
         let end = match cursor {
             0 => data.keys.len(),
@@ -188,14 +191,18 @@ impl Database {
         let keys = (start..end)
             .rev()
             .filter_map(|i| data.keys.get_index(i))
-            .filter(|(key, entry)| !entry.is_expired() && pattern.is_none_or(|p| glob_match(key, p)))
+            .filter(|(key, entry)| {
+                !entry.is_expired(now)
+                    && kind.is_none_or(|k| entry.value.value_type() == k)
+                    && pattern.is_none_or(|p| glob_match(key, p))
+            })
             .map(|(key, _)| key.clone())
             .collect();
         (start as u64, keys)
     }
 
     /// Pick a random live key
-    pub fn random_key(&self) -> Option<Bytes> {
+    pub fn random_key(&self, now: u64) -> Option<Bytes> {
         let data = self.data.read();
         let len = data.keys.len();
         if len == 0 {
@@ -205,8 +212,8 @@ impl Database {
         // Probing is fast; walking all keys is only needed when nearly all have expired.
         (0..100)
             .filter_map(|_| data.keys.get_index(rng.gen_range(0..len)))
-            .find(|(_, entry)| !entry.is_expired())
-            .or_else(|| data.keys.iter().filter(|(_, entry)| !entry.is_expired()).choose(&mut rng))
+            .find(|(_, entry)| !entry.is_expired(now))
+            .or_else(|| data.keys.iter().filter(|(_, entry)| !entry.is_expired(now)).choose(&mut rng))
             .map(|(key, _)| key.clone())
     }
 
@@ -230,15 +237,14 @@ impl Database {
     }
 
     /// Copy all live entries (for snapshotting)
-    pub fn iter(&self) -> impl Iterator<Item = (Bytes, KeyEntry)> {
+    pub fn iter(&self, now: u64) -> impl Iterator<Item = (Bytes, KeyEntry)> {
         let data = self.data.read();
-        let entries: Vec<_> = data.keys.iter().filter(|(_, e)| !e.is_expired()).map(|(k, e)| (k.clone(), e.clone())).collect();
+        let entries: Vec<_> = data.keys.iter().filter(|(_, e)| !e.is_expired(now)).map(|(k, e)| (k.clone(), e.clone())).collect();
         entries.into_iter()
     }
 
-    fn due_keys(&self, limit: usize) -> Vec<Bytes> {
-        let now = Deadline::at_millis(current_time_ms());
-        self.data.read().deadlines.iter().take_while(|(d, _)| *d <= now).take(limit).map(|(_, k)| k.clone()).collect()
+    fn due_keys(&self, limit: usize, now: u64) -> Vec<Bytes> {
+        self.data.read().deadlines.iter().take_while(|(d, _)| d.is_expired(now)).take(limit).map(|(_, k)| k.clone()).collect()
     }
 
     /// Sample keys and return the one the policy would drop first, with its score (higher goes first)
@@ -270,6 +276,10 @@ impl Database {
 
 /// Redis glob matching on raw bytes: `*`, `?`, `[a-z]`, `[^a]` and `\` escapes
 pub fn glob_match(text: &[u8], pattern: &[u8]) -> bool {
+    // As in the reference, empty text matches only the empty pattern, not even `*`.
+    if text.is_empty() {
+        return pattern.is_empty();
+    }
     let (mut t, mut p) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
     while t < text.len() {
@@ -318,8 +328,9 @@ fn match_class(pattern: &[u8], byte: u8) -> (bool, usize) {
             matched |= pattern[i + 1] == byte;
             i += 2;
         } else if i + 2 < pattern.len() && pattern[i + 1] == b'-' {
-            let (low, high) = (pattern[i].min(pattern[i + 2]), pattern[i].max(pattern[i + 2]));
-            matched |= (low..=high).contains(&byte);
+            // The reference compares signed chars, so a bound of 0x80 or more is below 'a'.
+            let (a, b) = (pattern[i] as i8, pattern[i + 2] as i8);
+            matched |= (a.min(b)..=a.max(b)).contains(&(byte as i8));
             i += 3;
         } else {
             matched |= pattern[i] == byte;
@@ -399,22 +410,38 @@ impl Keyspace {
         self.journal.wait_durable(appended).await
     }
 
-    /// Delete up to `limit` expired keys per database. Returns how many were deleted.
-    pub fn sweep_expired(&self, limit: usize) -> Result<usize, JournalError> {
+    /// Delete up to `limit` expired keys per database. Returns how many were deleted, and
+    /// whether any database reached `limit`, so that more may be due.
+    pub fn sweep_expired(&self, limit: usize, now: u64) -> Result<(usize, bool), JournalError> {
+        self.sweep_in_batches(limit, now, 16 << 20)
+    }
+
+    /// The deletes go out in batches of at most `batch_bytes` of keys (a larger key gets a batch
+    /// of its own), so that a huge sweep is not one huge journal entry.
+    fn sweep_in_batches(&self, limit: usize, now: u64, batch_bytes: usize) -> Result<(usize, bool), JournalError> {
         // Commits are blocked meanwhile, so a key renewed just now is never in the list.
+        // The public `commit` takes this lock too, hence `commit_locked`.
         let _guard = self.commit_lock.lock();
-        let mut batch = Batch::new(0, 0);
+        let (mut count, mut reached) = (0, false);
+        let (mut batch, mut size) = (Batch::new(0, 0), 0);
         for db in &self.databases {
-            for key in db.due_keys(limit) {
+            let due = db.due_keys(limit, now);
+            reached |= limit > 0 && due.len() >= limit;
+            for key in due {
+                if !batch.is_empty() && size + key.len() > batch_bytes {
+                    // Not acknowledged to anyone, so there is nothing to wait for.
+                    let _ = self.commit_locked(std::mem::replace(&mut batch, Batch::new(0, 0)))?;
+                    size = 0;
+                }
+                size += key.len();
+                count += 1;
                 batch.add_entry(BatchEntry::delete(key, 0).in_db(db.index));
             }
         }
-        let count = batch.len();
-        if count > 0 {
-            // Not acknowledged to anyone, so there is nothing to wait for.
+        if !batch.is_empty() {
             let _ = self.commit_locked(batch)?;
         }
-        Ok(count)
+        Ok((count, reached))
     }
 
     /// Evict keys until `needed` more bytes fit in `maxmemory`.
@@ -480,6 +507,7 @@ impl Keyspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::journal::JournalConfig;
 
     #[test]
     fn scan_returns_every_key_that_stays_while_others_come_and_go() {
@@ -491,7 +519,7 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         let (mut cursor, mut round) = (0, 0);
         loop {
-            let (next, keys) = db.scan(cursor, Some(b"stay*"), 7);
+            let (next, keys) = db.scan(cursor, Some(b"stay*"), None, 7, 0);
             seen.extend(keys);
             for i in 0..4 {
                 db.delete(format!("gone{}", round * 4 + i).as_bytes());
@@ -515,7 +543,7 @@ mod tests {
         }
         db.set(Bytes::from("a"), KeyEntry::new(TroveValue::Integer(1)));
         db.set(Bytes::from("b"), KeyEntry::new(TroveValue::Integer(1)));
-        let a = (0..1000).filter(|_| db.random_key().unwrap() == "a").count();
+        let a = (0..1000).filter(|_| db.random_key(1000).unwrap() == "a").count();
         assert!((350..650).contains(&a), "{a} of 1000");
     }
 
@@ -543,6 +571,30 @@ mod tests {
         }
         assert!(matches("a*b", "a\\*b") && !matches("axb", "a\\*b"));
         assert!(glob_match(&[0xff, 0x00], &[0xff, b'?']));
+        assert!(!glob_match(b"z", b"[a-\xff]")); // measured on 7.2.17: bounds are signed
+        assert!(glob_match(b"\xff", b"[a-\xff]"));
+        assert!(!glob_match(b"", b"**") && !glob_match(b"", b"*") && glob_match(b"", b""));
         assert!(!glob_match(&[b'a'; 5000], "a*".repeat(50).as_bytes().iter().copied().chain(*b"b").collect::<Vec<_>>().as_slice()));
+    }
+
+    #[tokio::test]
+    async fn sweep_works_in_batches() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || Keyspace::new(Default::default(), Arc::new(Journal::new(JournalConfig { directory: dir.path().to_path_buf(), ..Default::default() }).unwrap())).unwrap();
+        let keyspace = open();
+        let dead = |len: usize| Bytes::from(vec![b'k'; len]);
+        let mut batch = Batch::new(0, 0);
+        for i in 0..5u8 {
+            let key = Bytes::from([vec![i], vec![b'k'; 99]].concat());
+            batch.add_entry(BatchEntry::set(key, TroveValue::Integer(1), Some(1), 1));
+        }
+        batch.add_entry(BatchEntry::set(dead(400), TroveValue::Integer(1), Some(1), 1).in_db(1));
+        keyspace.commit(batch).unwrap();
+        let before = keyspace.journal().index();
+        assert_eq!(keyspace.sweep_in_batches(100, 1000, 250).unwrap().0, 6);
+        // 2 + 2 + 1 keys of 100 bytes, then the key of 400 bytes alone
+        assert_eq!(keyspace.journal().index() - before, 4);
+        drop(keyspace);
+        assert_eq!(open().total_keys(), 0);
     }
 }

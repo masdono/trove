@@ -2,7 +2,9 @@
 use bytes::Bytes;
 use trove_storage::eviction::{EvictionConfig, EvictionPolicy};
 use trove_storage::journal::{Batch, BatchEntry, Journal, JournalConfig, SyncPolicy};
+use trove_storage::expiry::current_time_ms;
 use trove_storage::keyspace::Keyspace;
+use trove_storage::value::ValueType;
 use trove_storage::value::TroveValue;
 use std::path::Path;
 use std::sync::Arc;
@@ -168,9 +170,9 @@ async fn keyspace_recovers_from_journal() {
         keyspace.execute_batch(delete).await.unwrap();
     }
     let keyspace = open_keyspace(dir.path());
-    assert_eq!(keyspace.default_database().get(b"keep").expect("recovered").value.to_string(), "1");
-    assert_eq!(keyspace.database(3).unwrap().get(b"keep").expect("recovered").value.to_string(), "db3");
-    assert!(keyspace.default_database().get(b"gone").is_none());
+    assert_eq!(keyspace.default_database().get(b"keep", current_time_ms()).expect("recovered").value.to_string(), "1");
+    assert_eq!(keyspace.database(3).unwrap().get(b"keep", current_time_ms()).expect("recovered").value.to_string(), "db3");
+    assert!(keyspace.default_database().get(b"gone", current_time_ms()).is_none());
 }
 
 #[test]
@@ -194,12 +196,12 @@ async fn expired_keys_are_invisible() {
     let mut batch = Batch::new(0, 0);
     batch.add_entry(BatchEntry::set(Bytes::from("k"), string("v"), Some(1), 1));
     keyspace.execute_batch(batch).await.unwrap();
-    assert!(db.get(b"k").is_none());
-    assert!(!db.exists(b"k"));
-    assert!(db.random_key().is_none());
-    assert!(db.scan(0, None, 10).1.is_empty());
+    assert!(db.get(b"k", current_time_ms()).is_none());
+    assert!(!db.exists(b"k", current_time_ms()));
+    assert!(db.random_key(current_time_ms()).is_none());
+    assert!(db.scan(0, None, None, 10, current_time_ms()).1.is_empty());
     keyspace.execute_batch(set("k", "new")).await.unwrap();
-    assert_eq!(db.get(b"k").unwrap().value, string("new"));
+    assert_eq!(db.get(b"k", current_time_ms()).unwrap().value, string("new"));
 }
 
 #[tokio::test]
@@ -211,7 +213,7 @@ async fn sweep_deletes_only_expired_keys_and_survives_restart() {
         batch.add_entry(BatchEntry::set(Bytes::from("dead"), string("1"), Some(1), 1).in_db(2));
         keyspace.execute_batch(batch).await.unwrap();
         assert_eq!(keyspace.total_keys(), 2);
-        assert_eq!(keyspace.sweep_expired(10).unwrap(), 1);
+        assert_eq!(keyspace.sweep_expired(10, current_time_ms()).unwrap(), (1, false));
         assert_eq!(keyspace.total_keys(), 1);
     }
     let keyspace = open_keyspace(dir.path());
@@ -234,8 +236,8 @@ async fn eviction_follows_the_policy_and_is_journaled() {
                 keyspace.execute_batch(batch).await.unwrap();
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            keyspace.default_database().get(b"a");
-            keyspace.default_database().get(b"c");
+            keyspace.default_database().get(b"a", current_time_ms());
+            keyspace.default_database().get(b"c", current_time_ms());
             let full = EvictionConfig { policy, maxmemory: keyspace.total_memory(), ..Default::default() };
             assert!(keyspace.make_room(&full, 1).unwrap());
             assert_eq!(keyspace.total_keys(), 2, "{policy:?}");
@@ -246,7 +248,7 @@ async fn eviction_follows_the_policy_and_is_journaled() {
             assert!(!keyspace.make_room(&blocked, 1).unwrap());
         }
         let db = open_keyspace(dir.path()).default_database();
-        assert!(!db.exists(victim.as_bytes()), "{policy:?}");
+        assert!(!db.exists(victim.as_bytes(), current_time_ms()), "{policy:?}");
         assert_eq!(db.len(), 2);
     }
 }
@@ -272,7 +274,7 @@ async fn readers_never_see_half_a_batch() {
     });
     let db = keyspace.default_database();
     while !writes.is_finished() {
-        assert_ne!(db.iter().count(), 1);
+        assert_ne!(db.iter(current_time_ms()).count(), 1);
     }
     writes.await.unwrap();
 }
@@ -285,7 +287,7 @@ async fn zero_deadline_stays_expired_after_restart() {
         batch.add_entry(BatchEntry::set(Bytes::from("k"), string("v"), Some(0), 1));
         open_keyspace(dir.path()).execute_batch(batch).await.unwrap();
     }
-    assert!(open_keyspace(dir.path()).default_database().get(b"k").is_none());
+    assert!(open_keyspace(dir.path()).default_database().get(b"k", current_time_ms()).is_none());
 }
 
 #[tokio::test]
@@ -303,7 +305,7 @@ async fn volatile_random_reaches_every_key_with_the_same_deadline() {
         ..Default::default()
     };
     assert!(keyspace.make_room(&half, 0).unwrap());
-    let survivors = (0..50).filter(|i| keyspace.default_database().exists(format!("{i:03}").as_bytes())).count();
+    let survivors = (0..50).filter(|i| keyspace.default_database().exists(format!("{i:03}").as_bytes(), current_time_ms())).count();
     assert!((5..45).contains(&survivors), "evicted by position, not at random: {survivors}");
 }
 
@@ -312,4 +314,84 @@ async fn second_writer_is_refused() {
     let dir = TempDir::new().unwrap();
     let _first = Journal::new(config(dir.path(), 1 << 20)).unwrap();
     assert!(Journal::new(config(dir.path(), 1 << 20)).is_err());
+}
+
+fn set_with_expiry(key: &str, deadline: u64, db: u8) -> BatchEntry {
+    BatchEntry::set(Bytes::copy_from_slice(key.as_bytes()), string("v"), Some(deadline), 1).in_db(db)
+}
+
+#[tokio::test]
+async fn sweep_keeps_a_key_at_its_deadline() {
+    let dir = TempDir::new().unwrap();
+    let keyspace = open_keyspace(dir.path());
+    let mut batch = Batch::new(0, 0);
+    batch.add_entry(set_with_expiry("k", 1000, 0));
+    keyspace.execute_batch(batch).await.unwrap();
+    assert_eq!(keyspace.sweep_expired(10, 1000).unwrap(), (0, false));
+    assert!(keyspace.default_database().exists(b"k", 1000));
+    assert_eq!(keyspace.sweep_expired(10, 1001).unwrap(), (1, false));
+    assert_eq!(keyspace.total_keys(), 0);
+}
+
+#[tokio::test]
+async fn scan_with_type_still_advances() {
+    let dir = TempDir::new().unwrap();
+    let keyspace = open_keyspace(dir.path());
+    let mut batch = Batch::new(0, 0);
+    for i in 0..25 {
+        batch.add_entry(BatchEntry::set(Bytes::from(format!("k{i}")), string("v"), None, 1));
+    }
+    keyspace.execute_batch(batch).await.unwrap();
+    let db = keyspace.default_database();
+    let (mut cursor, mut rounds) = (0, 0);
+    loop {
+        let (next, keys) = db.scan(cursor, Some(b"*"), Some(ValueType::List), 10, 0);
+        assert!(keys.is_empty());
+        assert!(rounds > 0 || next != 0, "first round must not end the scan");
+        cursor = next;
+        rounds += 1;
+        assert!(rounds < 10, "cursor does not advance");
+        if cursor == 0 {
+            break;
+        }
+    }
+    assert_eq!(db.scan(0, Some(b"*"), Some(ValueType::String), 100, 0).1.len(), 25);
+}
+
+#[tokio::test]
+async fn memory_is_the_same_after_reopen() {
+    for text in ["7", "007", "+5", "-0"] {
+        let dir = TempDir::new().unwrap();
+        let value = TroveValue::text(Bytes::from(text));
+        let (memory, integer) = {
+            let keyspace = open_keyspace(dir.path());
+            let mut batch = Batch::new(0, 0);
+            batch.add_entry(BatchEntry::set(Bytes::from("k"), value.clone(), None, 1));
+            keyspace.execute_batch(batch).await.unwrap();
+            (keyspace.total_memory(), matches!(value, TroveValue::Integer(_)))
+        };
+        let keyspace = open_keyspace(dir.path());
+        let after = keyspace.default_database().get(b"k", 0).unwrap().value;
+        assert_eq!(matches!(after, TroveValue::Integer(_)), integer, "{text}");
+        assert_eq!(keyspace.total_memory(), memory, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn sweep_reports_the_limit_per_database() {
+    let dir = TempDir::new().unwrap();
+    let keyspace = open_keyspace(dir.path());
+    let mut batch = Batch::new(0, 0);
+    for (key, db) in [("a", 0), ("b", 0), ("c", 1), ("d", 1)] {
+        batch.add_entry(set_with_expiry(key, 1, db));
+    }
+    keyspace.execute_batch(batch).await.unwrap();
+    assert_eq!(keyspace.sweep_expired(3, 1000).unwrap(), (4, false));
+
+    let mut batch = Batch::new(0, 0);
+    for key in ["a", "b", "c"] {
+        batch.add_entry(set_with_expiry(key, 1, 0));
+    }
+    keyspace.execute_batch(batch).await.unwrap();
+    assert_eq!(keyspace.sweep_expired(3, 1000).unwrap(), (3, true));
 }

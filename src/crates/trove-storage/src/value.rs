@@ -231,7 +231,24 @@ impl TroveValue {
         }
     }
 
-    /// Get length for collections
+    /// A string value; an Integer only if the text prints back identically ("007", "+5" and "-0" stay text)
+    pub fn text(data: Bytes) -> Self {
+        match std::str::from_utf8(&data).ok().and_then(|s| s.parse::<i64>().ok()) {
+            Some(i) if i.to_string().as_bytes() == &data[..] => TroveValue::Integer(i),
+            _ => TroveValue::String(data),
+        }
+    }
+
+    /// The bytes of a string value, whichever way it is held
+    pub fn as_text(&self) -> Option<Bytes> {
+        match self {
+            TroveValue::String(s) => Some(s.clone()),
+            TroveValue::Integer(i) => Some(Bytes::from(i.to_string())),
+            _ => None,
+        }
+    }
+
+    /// Get length for collections (for a string, its length in bytes)
     pub fn len(&self) -> usize {
         match self {
             TroveValue::String(s) => s.len(),
@@ -240,7 +257,7 @@ impl TroveValue {
             TroveValue::SortedSet(items) => items.len(),
             TroveValue::Hash(items) => items.len(),
             TroveValue::Stream(data) => data.entries.len(),
-            TroveValue::Integer(_) => 1,
+            TroveValue::Integer(i) => i.to_string().len(),
         }
     }
 
@@ -335,13 +352,7 @@ impl TroveValue {
                     return Err(ValueError::TruncatedData);
                 }
                 let data = buf.copy_to_bytes(len);
-                // Only text that prints back identically may become an integer.
-                if let Some(i) = std::str::from_utf8(&data).ok().and_then(|s| s.parse::<i64>().ok()) {
-                    if i.to_string().as_bytes() == &data[..] {
-                        return Ok(TroveValue::Integer(i));
-                    }
-                }
-                Ok(TroveValue::String(data))
+                Ok(TroveValue::text(data))
             }
             ValueType::List => {
                 if buf.remaining() < 4 {
@@ -555,6 +566,15 @@ mod tests {
         let encoded = val.encode().unwrap();
         let decoded = TroveValue::decode(encoded).unwrap();
         assert_eq!(val, decoded);
+    }
+
+    #[test]
+    fn text_is_an_integer_only_if_it_prints_back_identically() {
+        for (text, len) in [("7", 1), ("-12", 3), ("007", 3), ("+5", 2), ("-0", 2)] {
+            let v = TroveValue::text(Bytes::from(text));
+            assert_eq!(matches!(v, TroveValue::Integer(_)), text == "7" || text == "-12");
+            assert_eq!((v.len(), v.as_text().unwrap()), (len, Bytes::from(text)));
+        }
     }
 
     #[test]

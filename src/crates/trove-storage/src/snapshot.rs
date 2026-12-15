@@ -223,7 +223,7 @@ impl SnapshotManager {
             db_hasher.update(&0u64.to_le_bytes());
 
             // Write all keys
-            for (key, entry) in db.iter() {
+            for (key, entry) in db.iter(timestamp_ms) {
                 // Key
                 writer.write_all(&(key.len() as u32).to_le_bytes())?;
                 writer.write_all(&key)?;

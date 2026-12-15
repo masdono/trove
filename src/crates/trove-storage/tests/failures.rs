@@ -37,7 +37,7 @@ fn set(key: &str, value: &str) -> Batch {
 }
 
 fn value_after_reopen(dir: &Path, segment_size: usize, key: &str) -> Option<Bytes> {
-    let entry = open_keyspace(dir, segment_size).default_database().get(key.as_bytes())?;
+    let entry = open_keyspace(dir, segment_size).default_database().get(key.as_bytes(), 0)?;
     Some(Bytes::from(entry.value.to_string()))
 }
 
@@ -206,7 +206,7 @@ async fn a_half_written_mset_disappears() {
         std::fs::write(copy.path().join("COMMITTED"), &committed).unwrap();
         let keyspace = open_keyspace(copy.path(), 1 << 20);
         let db = keyspace.default_database();
-        assert_eq!(db.get(b"a").expect("confirmed").value.to_string(), "1", "cut at {len}");
+        assert_eq!(db.get(b"a", 0).expect("confirmed").value.to_string(), "1", "cut at {len}");
         // Uncut, the same record does bring its three keys.
         assert_eq!(db.len(), if len == data.len() { 4 } else { 1 }, "cut at {len}");
     }
@@ -252,8 +252,9 @@ async fn a_folder_that_cannot_be_synced_is_named() {
         eprintln!("skipped: root may read every folder");
         return;
     }
-    let error = Journal::new(config(&parent.join("journal"), 1 << 20)).err().expect("must not open").to_string();
+    let result = Journal::new(config(&parent.join("journal"), 1 << 20));
     std::fs::set_permissions(&parent, PermissionsExt::from_mode(0o700)).unwrap();
+    let error = result.err().expect("must not open").to_string();
     assert!(error.contains(&format!("{}:", parent.display())), "{error}");
 }
 
@@ -266,4 +267,20 @@ async fn the_segment_size_is_read_at_open() {
         soon(journal.append_batch(set(key, &"x".repeat(100)))).await.unwrap();
     }
     assert_eq!(journal.stats().segment_count, 2);
+}
+
+#[tokio::test]
+async fn a_committed_file_that_cannot_be_written_refuses_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("COMMITTED");
+    std::fs::write(&path, b"").unwrap();
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o400)).unwrap();
+    if std::fs::OpenOptions::new().write(true).open(&path).is_ok() {
+        eprintln!("skipped: root may write every file");
+        return;
+    }
+    // A failed write in operation is only a warning, but it cannot be caused cheaply: the file
+    // stays open once the journal runs, and /dev/full as COMMITTED would make the read at start never end.
+    let result = Journal::new(config(dir.path(), 1 << 20));
+    assert!(result.is_err(), "must not open");
 }

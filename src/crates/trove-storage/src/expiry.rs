@@ -24,26 +24,18 @@ impl Deadline {
         self.ms
     }
 
-    pub fn is_expired(&self) -> bool {
-        self.ms <= current_time_ms()
+    /// Expired only after its deadline, as in the reference: at exactly the deadline the key is still there.
+    pub fn is_expired(&self, now: u64) -> bool {
+        self.ms < now
     }
 
-    pub fn ttl(&self) -> Option<Duration> {
-        let now_ms = current_time_ms();
-        if self.ms <= now_ms {
-            None
-        } else {
-            Some(Duration::from_millis(self.ms - now_ms))
-        }
+    pub fn ttl(&self, now: u64) -> Option<Duration> {
+        (!self.is_expired(now)).then(|| Duration::from_millis(self.ms - now))
     }
 
-    pub fn pttl(&self) -> i64 {
-        let now_ms = current_time_ms();
-        if self.ms <= now_ms {
-            -2 // Key doesn't exist
-        } else {
-            (self.ms - now_ms) as i64
-        }
+    pub fn pttl(&self, now: u64) -> i64 {
+        // Key doesn't exist: -2
+        self.ttl(now).map_or(-2, |d| d.as_millis() as i64)
     }
 }
 
@@ -60,11 +52,16 @@ mod tests {
 
     #[test]
     fn test_deadline() {
-        assert!(Deadline::at_millis(1000).is_expired());
-        assert_eq!(Deadline::at_millis(1000).pttl(), -2);
+        assert!(!Deadline::at_millis(1000).is_expired(1000));
+        assert!(Deadline::at_millis(1000).is_expired(1001));
+        assert_eq!(Deadline::at_millis(1000).pttl(1000), 0);
+        assert_eq!(Deadline::at_millis(1000).pttl(1001), -2);
+        assert_eq!(Deadline::at_millis(1000).ttl(900), Some(Duration::from_millis(100)));
+        assert_eq!(Deadline::at_millis(1000).ttl(1001), None);
 
         let soon = Deadline::from_now(Duration::from_secs(60));
-        assert!(!soon.is_expired());
-        assert!(soon.pttl() > 0 && soon.pttl() <= 60_000);
+        let now = current_time_ms();
+        assert!(!soon.is_expired(now));
+        assert!(soon.pttl(now) > 0 && soon.pttl(now) <= 60_000);
     }
 }

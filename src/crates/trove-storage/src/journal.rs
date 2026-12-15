@@ -460,6 +460,7 @@ impl Segment {
     }
 
     /// Visit every record in order. The callback returns false to stop.
+    /// On a journal that has failed and is still open, a partial record may lie behind the last entry.
     fn for_each(
         &self,
         mut visit: impl FnMut(u64, &EntryHeader, Bytes) -> Result<bool, JournalError>,
