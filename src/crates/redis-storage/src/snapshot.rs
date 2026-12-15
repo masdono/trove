@@ -505,7 +505,6 @@ mod tests {
     use tempfile::TempDir;
     use crate::value::RedisValue;
     use crate::keyspace::KeyEntry;
-    use crate::expiry::ExpiryManager;
     use std::sync::Arc;
 
     #[tokio::test]
@@ -519,10 +518,9 @@ mod tests {
         };
 
         let manager = SnapshotManager::new(config).unwrap();
-        let expiry_manager = Arc::new(ExpiryManager::new(Default::default()));
 
         // Create databases with some data
-        let db = Arc::new(Database::new(0, expiry_manager.clone()));
+        let db = Arc::new(Database::new(0));
         db.set(Bytes::from("key1"), KeyEntry::new(RedisValue::String(Bytes::from("value1"))));
         db.set(Bytes::from("key2"), KeyEntry::new(RedisValue::Integer(42)));
 

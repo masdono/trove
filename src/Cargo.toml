@@ -18,6 +18,7 @@ edition = "2021"
 license = "MIT"
 authors = ["UdaPlatform Team"]
 repository = "https://github.com/masdono/trove"
+rust-version = "1.89" # File::try_lock
 
 [workspace.dependencies]
 tokio = { version = "1.38", features = ["full", "tracing"] }

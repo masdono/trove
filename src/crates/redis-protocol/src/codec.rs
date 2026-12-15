@@ -55,6 +55,18 @@ pub struct RespDecoder {
     version: RespVersion,
     array_depth: usize,
     array_element_count: usize,
+    scan: Scan,
+}
+
+/// How far an incomplete frame has been examined, so each read only looks at new bytes
+#[derive(Default)]
+struct Scan {
+    /// Start of the first element that is not complete yet
+    pos: usize,
+    /// No CRLF for that element's first line before this position
+    searched: usize,
+    /// Elements still missing in each open container, outermost first
+    open: Vec<usize>,
 }
 
 impl RespDecoder {
@@ -65,6 +77,7 @@ impl RespDecoder {
             version: RespVersion::V2,
             array_depth: 0,
             array_element_count: 0,
+            scan: Scan::default(),
         }
     }
 
@@ -75,6 +88,7 @@ impl RespDecoder {
             version: RespVersion::V2,
             array_depth: 0,
             array_element_count: 0,
+            scan: Scan::default(),
         }
     }
 
@@ -92,6 +106,81 @@ impl RespDecoder {
     pub fn reset(&mut self) {
         self.array_depth = 0;
         self.array_element_count = 0;
+        self.scan = Scan::default();
+    }
+
+    /// Find where the first frame in `buf` ends, without consuming anything.
+    /// Returns None while bytes are missing, so a frame split across reads stays whole.
+    /// Progress is kept in `self.scan`: the next call must pass the same bytes plus new ones.
+    fn frame_end(&mut self, buf: &[u8]) -> Result<Option<usize>, DecodeError> {
+        let scan = &mut self.scan;
+        loop {
+            let Some(&kind) = buf.get(scan.pos) else { return Ok(None) };
+            if !b"+-:$*_#,(!=%~>|".contains(&kind) {
+                return Err(DecodeError::InvalidFormat(format!("Unknown frame type: {}", kind as char)));
+            }
+            let start = scan.pos + 1;
+            let from = start.max(scan.searched);
+            let Some(found) = buf[from..].windows(2).position(|w| w == b"\r\n") else {
+                // The last byte may be the '\r' of a split CRLF.
+                scan.searched = from.max(buf.len() - 1);
+                return Ok(None);
+            };
+            let line = &buf[start..from + found];
+            let mut end = from + found + 2;
+            let mut children = 0;
+
+            if b"$!=*~>%|".contains(&kind) {
+                let text = std::str::from_utf8(line)?;
+                let invalid = || DecodeError::InvalidInteger(text.chars().take(32).collect());
+                // No i64 is longer; padding with zeros would only cost time.
+                if text.len() > 20 {
+                    return Err(invalid());
+                }
+                let len: i64 = text.parse().map_err(|_| invalid())?;
+                if len != -1 || b"!=".contains(&kind) {
+                    let len = usize::try_from(len).map_err(|_| invalid())?;
+                    if b"$!=".contains(&kind) {
+                        if len > self.max_frame_size {
+                            return Err(DecodeError::FrameTooLarge(len, self.max_frame_size));
+                        }
+                        end += len + 2;
+                        if buf.len() < end {
+                            return Ok(None);
+                        }
+                        if &buf[end - 2..end] != b"\r\n" {
+                            return Err(DecodeError::InvalidFormat("Missing CRLF after bulk data".to_string()));
+                        }
+                    } else {
+                        if scan.open.len() >= MAX_ARRAY_DEPTH {
+                            return Err(DecodeError::ArrayDepthExceeded(scan.open.len(), MAX_ARRAY_DEPTH));
+                        }
+                        if len > MAX_ARRAY_ELEMENTS {
+                            return Err(DecodeError::ArrayElementsExceeded(len, MAX_ARRAY_ELEMENTS));
+                        }
+                        children = if b"%|".contains(&kind) { len * 2 } else { len };
+                    }
+                }
+            }
+
+            scan.pos = end;
+            if children > 0 {
+                scan.open.push(children);
+                continue;
+            }
+            // This element is complete, and so is every container it was the last child of.
+            while let Some(remaining) = scan.open.last_mut() {
+                *remaining -= 1;
+                if *remaining > 0 {
+                    break;
+                }
+                scan.open.pop();
+            }
+            if scan.open.is_empty() {
+                self.scan = Scan::default();
+                return Ok(Some(end));
+            }
+        }
     }
 
     /// Decode a single frame from the buffer
@@ -312,7 +401,11 @@ impl RespDecoder {
             return Err(DecodeError::InvalidFormat("Verbatim string too short".to_string()));
         }
 
-        let format = buf.split_to(4).freeze();
+        let format = buf.split_to(3).freeze();
+        if buf[0] != b':' {
+            return Err(DecodeError::InvalidFormat("Missing ':' in verbatim string".to_string()));
+        }
+        buf.advance(1);
         let data_len = len - 4;
         let data = buf.split_to(data_len).freeze();
 
@@ -519,12 +612,7 @@ impl RespDecoder {
         if let Some(pos) = buf.windows(2).position(|w| w == b"\r\n") {
             let line = buf.split_to(pos).freeze();
             buf.advance(2); // Skip CRLF
-            // Skip the type indicator byte (first byte) if present
-            if line.len() > 1 && (line[0] == b'+' || line[0] == b'-' || line[0] == b':' || line[0] == b'$' || line[0] == b'*' || line[0] == b'_' || line[0] == b'#' || line[0] == b',' || line[0] == b'(' || line[0] == b'!' || line[0] == b'=' || line[0] == b'%' || line[0] == b'~' || line[0] == b'>' || line[0] == b'|') {
-                Ok(Some(line.slice(1..)))
-            } else {
-                Ok(Some(line))
-            }
+            Ok(Some(line.slice(1..))) // Skip the type byte
         } else {
             Ok(None)
         }
@@ -542,12 +630,20 @@ impl Decoder for RespDecoder {
     type Error = DecodeError;
 
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
-        // Prevent unbounded buffer growth
-        if src.len() > self.max_frame_size {
-            return Err(DecodeError::FrameTooLarge(src.len(), self.max_frame_size));
+        let Some(end) = self.frame_end(src)? else {
+            if src.len() > self.max_frame_size {
+                return Err(DecodeError::FrameTooLarge(src.len(), self.max_frame_size));
+            }
+            return Ok(None);
+        };
+        if end > self.max_frame_size {
+            return Err(DecodeError::FrameTooLarge(end, self.max_frame_size));
         }
-
-        self.decode_frame(src)
+        let mut frame = src.split_to(end);
+        match self.decode_frame(&mut frame)? {
+            Some(decoded) => Ok(Some(decoded)),
+            None => Err(DecodeError::InvalidFormat("Malformed frame".to_string())),
+        }
     }
 }
 

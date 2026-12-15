@@ -55,7 +55,7 @@ A Redis-compatible in-memory database with an embedded Svelte management console
 ## Quick Start
 
 ### Prerequisites
-- Rust 1.78+
+- Rust 1.89+
 - Node.js 20+
 - PostgreSQL 16+
 

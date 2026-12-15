@@ -2,17 +2,17 @@
 //! Implements F009: Build ordered mutation executor, dictionary and expiry metadata
 
 use bytes::Bytes;
-use dashmap::DashMap;
-use parking_lot::{RwLock, Mutex};
-use std::collections::HashMap;
+use indexmap::{IndexMap, IndexSet};
+use parking_lot::{Mutex, RwLock, RwLockWriteGuard};
+use rand::{seq::IteratorRandom, Rng};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, oneshot, Notify};
-use uuid::Uuid;
+use std::time::Instant;
 
-use crate::value::{RedisValue, ValueType};
-use crate::expiry::{ExpiryManager, Deadline};
-use crate::journal::{Journal, Batch, BatchEntry};
+use crate::eviction::{EvictionConfig, EvictionPolicy};
+use crate::expiry::{current_time_ms, Deadline};
+use crate::journal::{Appended, Batch, BatchEntry, Journal, JournalError};
+use crate::value::RedisValue;
 
 /// Database index (0-15)
 pub type DbIndex = u8;
@@ -69,17 +69,63 @@ impl KeyEntry {
         entry
     }
 
-    pub fn is_expired(&self, now: Instant) -> bool {
-        self.expiry.map(|d| d.is_expired(now)).unwrap_or(false)
+    pub fn is_expired(&self) -> bool {
+        self.expiry.is_some_and(|d| d.is_expired())
     }
 
     pub fn touch(&mut self) {
         self.last_access = Instant::now();
         self.access_count += 1;
     }
+}
 
-    pub fn increment_version(&mut self) {
-        self.version += 1;
+/// Estimated bytes used by a key, its value and the index entry
+fn entry_size(key: &Bytes, entry: &KeyEntry) -> usize {
+    key.len() + entry.value.memory_usage() + 64
+}
+
+#[derive(Debug, Default)]
+struct Data {
+    // ponytail: insertion order doubles as the SCAN and random-sampling index.
+    keys: IndexMap<Bytes, KeyEntry>,
+    deadlines: BTreeSet<(Deadline, Bytes)>,
+    /// The same keys by position, for fair random sampling
+    volatile: IndexSet<Bytes>,
+    memory: usize,
+}
+
+impl Data {
+    fn insert(&mut self, key: Bytes, entry: KeyEntry) -> Option<KeyEntry> {
+        self.memory += entry_size(&key, &entry);
+        if let Some(deadline) = entry.expiry {
+            self.deadlines.insert((deadline, key.clone()));
+            self.volatile.insert(key.clone());
+        }
+        let new_deadline = entry.expiry;
+        let old = self.keys.insert(key.clone(), entry)?;
+        self.memory -= entry_size(&key, &old);
+        if new_deadline.is_none() {
+            self.volatile.swap_remove(&key);
+        }
+        if old.expiry != new_deadline {
+            self.forget_deadline(key, &old);
+        }
+        Some(old)
+    }
+
+    fn remove(&mut self, key: &[u8]) -> Option<KeyEntry> {
+        // swap_remove moves the last key down; see `Database::scan` for why that is safe.
+        let (key, old) = self.keys.swap_remove_entry(key)?;
+        self.memory -= entry_size(&key, &old);
+        self.volatile.swap_remove(&key);
+        self.forget_deadline(key, &old);
+        Some(old)
+    }
+
+    fn forget_deadline(&mut self, key: Bytes, entry: &KeyEntry) {
+        if let Some(deadline) = entry.expiry {
+            self.deadlines.remove(&(deadline, key));
+        }
     }
 }
 
@@ -87,262 +133,317 @@ impl KeyEntry {
 #[derive(Debug)]
 pub struct Database {
     index: DbIndex,
-    data: DashMap<Bytes, KeyEntry>,
-    expiry_manager: Arc<ExpiryManager>,
-    version_counter: Mutex<u64>,
-    keyspace_notify: Arc<Notify>,
+    data: RwLock<Data>,
 }
 
 impl Database {
-    pub fn new(index: DbIndex, expiry_manager: Arc<ExpiryManager>) -> Self {
-        Self {
-            index,
-            data: DashMap::new(),
-            expiry_manager,
-            version_counter: Mutex::new(0),
-            keyspace_notify: Arc::new(Notify::new()),
-        }
+    pub fn new(index: DbIndex) -> Self {
+        Self { index, data: RwLock::default() }
     }
 
     pub fn index(&self) -> DbIndex {
         self.index
     }
 
-    /// Get a key entry
+    /// Get a live key and record the access for LRU/LFU
     pub fn get(&self, key: &[u8]) -> Option<KeyEntry> {
-        self.data.get(key).map(|entry| {
-            let mut cloned = entry.clone();
-            cloned.touch();
-            cloned
-        })
+        let mut data = self.data.write();
+        let entry = data.keys.get_mut(key).filter(|e| !e.is_expired())?;
+        entry.touch();
+        Some(entry.clone())
     }
 
-    /// Get a key entry with mutable access
-    pub fn get_mut(&self, key: &[u8]) -> Option<dashmap::mapref::one::RefMut<'_, Bytes, KeyEntry>> {
-        self.data.get_mut(key)
+    /// Get a live key without counting it as an access
+    pub fn peek(&self, key: &[u8]) -> Option<KeyEntry> {
+        self.data.read().keys.get(key).filter(|e| !e.is_expired()).cloned()
     }
 
-    /// Set a key
-    pub fn set(&self, key: Bytes, entry: KeyEntry) -> Option<KeyEntry> {
-        self.keyspace_notify.notify_waiters();
-        self.data.insert(key, entry)
-    }
-
-    /// Delete a key
-    pub fn delete(&self, key: &[u8]) -> Option<KeyEntry> {
-        self.keyspace_notify.notify_waiters();
-        self.data.remove(key).map(|(_, v)| v)
-    }
-
-    /// Check if key exists
+    /// Check if a live key exists
     pub fn exists(&self, key: &[u8]) -> bool {
-        self.data.contains_key(key)
+        self.data.read().keys.get(key).is_some_and(|e| !e.is_expired())
     }
 
-    /// Get all keys matching pattern (for SCAN)
-    pub fn scan(&self, cursor: u64, pattern: Option<&str>, count: usize) -> (u64, Vec<Bytes>) {
-        let keys: Vec<Bytes> = self.data.iter()
-            .filter_map(|entry| {
-                let key = entry.key();
-                if let Some(pat) = pattern {
-                    if !Self::match_pattern(key, pat) {
-                        return None;
-                    }
-                }
-                Some(key.clone())
-            })
+    /// Set a key. Not public: a write that skips `Keyspace::commit` is not journaled.
+    pub(crate) fn set(&self, key: Bytes, entry: KeyEntry) -> Option<KeyEntry> {
+        self.data.write().insert(key, entry).filter(|e| !e.is_expired())
+    }
+
+    /// Delete a key. Not public, for the same reason as `set`.
+    pub(crate) fn delete(&self, key: &[u8]) -> Option<KeyEntry> {
+        self.data.write().remove(key).filter(|e| !e.is_expired())
+    }
+
+    /// Examine about `count` keys and return the live ones that match, plus the next cursor.
+    ///
+    /// The walk goes from the last position down to 0. Removing a key moves the last key
+    /// into its place, and new keys go to the end, so a key that exists for the whole
+    /// scan is never moved out of the part that is still to be visited.
+    pub fn scan(&self, cursor: u64, pattern: Option<&[u8]>, count: usize) -> (u64, Vec<Bytes>) {
+        let data = self.data.read();
+        let end = match cursor {
+            0 => data.keys.len(),
+            c => data.keys.len().min(usize::try_from(c).unwrap_or(usize::MAX)),
+        };
+        let start = end.saturating_sub(count.max(1));
+        let keys = (start..end)
+            .rev()
+            .filter_map(|i| data.keys.get_index(i))
+            .filter(|(key, entry)| !entry.is_expired() && pattern.is_none_or(|p| glob_match(key, p)))
+            .map(|(key, _)| key.clone())
             .collect();
-
-        let start = cursor as usize;
-        let end = (start + count).min(keys.len());
-        let next_cursor = if end >= keys.len() { 0 } else { end as u64 };
-
-        (next_cursor, keys[start..end].to_vec())
+        (start as u64, keys)
     }
 
-    fn match_pattern(key: &Bytes, pattern: &str) -> bool {
-        // Simple glob pattern matching
-        let key_str = String::from_utf8_lossy(key);
-        Self::glob_match(&key_str, pattern)
-    }
-
-    fn glob_match(text: &str, pattern: &str) -> bool {
-        let mut p = 0;
-        let mut t = 0;
-        let pattern_bytes = pattern.as_bytes();
-        let text_bytes = text.as_bytes();
-
-        while p < pattern_bytes.len() && t < text_bytes.len() {
-            match pattern_bytes[p] {
-                b'*' => {
-                    // Skip consecutive stars
-                    while p + 1 < pattern_bytes.len() && pattern_bytes[p + 1] == b'*' {
-                        p += 1;
-                    }
-                    if p + 1 == pattern_bytes.len() {
-                        return true; // * at end matches everything
-                    }
-                    // Try to match rest of pattern at each position
-                    let next_pat = pattern_bytes[p + 1];
-                    while t < text_bytes.len() {
-                        if text_bytes[t] == next_pat && Self::glob_match(&text[t..], &pattern[p + 1..]) {
-                            return true;
-                        }
-                        t += 1;
-                    }
-                    return false;
-                }
-                b'?' => {
-                    p += 1;
-                    t += 1;
-                }
-                b'\\' => {
-                    p += 1;
-                    if p < pattern_bytes.len() && t < text_bytes.len() && pattern_bytes[p] == text_bytes[t] {
-                        p += 1;
-                        t += 1;
-                    } else {
-                        return false;
-                    }
-                }
-                c => {
-                    if t < text_bytes.len() && c == text_bytes[t] {
-                        p += 1;
-                        t += 1;
-                    } else {
-                        return false;
-                    }
-                }
-            }
+    /// Pick a random live key
+    pub fn random_key(&self) -> Option<Bytes> {
+        let data = self.data.read();
+        let len = data.keys.len();
+        if len == 0 {
+            return None;
         }
-
-        // Check remaining pattern (only stars allowed)
-        while p < pattern_bytes.len() && pattern_bytes[p] == b'*' {
-            p += 1;
-        }
-
-        p == pattern_bytes.len() && t == text_bytes.len()
+        let mut rng = rand::thread_rng();
+        // Probing is fast; walking all keys is only needed when nearly all have expired.
+        (0..100)
+            .filter_map(|_| data.keys.get_index(rng.gen_range(0..len)))
+            .find(|(_, entry)| !entry.is_expired())
+            .or_else(|| data.keys.iter().filter(|(_, entry)| !entry.is_expired()).choose(&mut rng))
+            .map(|(key, _)| key.clone())
     }
 
-    /// Get database size
+    /// Number of keys, including expired ones that are not pruned yet (like DBSIZE)
     pub fn len(&self) -> usize {
-        self.data.len()
+        self.data.read().keys.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.data.is_empty()
+        self.len() == 0
+    }
+
+    /// Number of keys with a deadline
+    pub fn keys_with_expiry(&self) -> usize {
+        self.data.read().deadlines.len()
     }
 
     /// Get memory usage estimate
     pub fn memory_usage(&self) -> usize {
-        self.data.iter().map(|entry| {
-            entry.key().len() + entry.value().value.memory_usage() + 64 // overhead
-        }).sum()
+        self.data.read().memory
     }
 
-    /// Increment version counter (for WATCH)
-    pub fn increment_version(&self) -> u64 {
-        let mut counter = self.version_counter.lock();
-        *counter += 1;
-        *counter
+    /// Copy all live entries (for snapshotting)
+    pub fn iter(&self) -> impl Iterator<Item = (Bytes, KeyEntry)> {
+        let data = self.data.read();
+        let entries: Vec<_> = data.keys.iter().filter(|(_, e)| !e.is_expired()).map(|(k, e)| (k.clone(), e.clone())).collect();
+        entries.into_iter()
     }
 
-    /// Get current version
-    pub fn version(&self) -> u64 {
-        *self.version_counter.lock()
+    fn due_keys(&self, limit: usize) -> Vec<Bytes> {
+        let now = Deadline::at_millis(current_time_ms());
+        self.data.read().deadlines.iter().take_while(|(d, _)| *d <= now).take(limit).map(|(_, k)| k.clone()).collect()
     }
 
-    /// Wait for keyspace changes
-    pub async fn wait_for_changes(&self) {
-        self.keyspace_notify.notified().await;
-    }
-
-    /// Apply a batch of mutations
-    pub fn apply_batch(&self, batch: &Batch) -> Result<(), String> {
-        for entry in &batch.entries {
-            if entry.is_delete() {
-                self.delete(&entry.key);
-            } else if let Some(ref value) = entry.value {
-                let key_entry = if let Some(deadline) = entry.expiry_ms {
-                    KeyEntry::with_expiry(value.clone(), Deadline::at_millis(deadline))
-                } else {
-                    KeyEntry::new(value.clone())
-                };
-                self.set(entry.key.clone(), key_entry);
+    /// Sample keys and return the one the policy would drop first, with its score (higher goes first)
+    fn eviction_candidate(&self, policy: EvictionPolicy, samples: usize) -> Option<(f64, Bytes)> {
+        let data = self.data.read();
+        let len = data.keys.len();
+        let samples = samples.max(1);
+        let mut rng = rand::thread_rng();
+        let sampled: Vec<&Bytes> = if policy == EvictionPolicy::VolatileTTL {
+            data.deadlines.iter().take(1).map(|(_, k)| k).collect()
+        } else if policy.is_volatile() {
+            let len = data.volatile.len();
+            if len <= samples {
+                data.volatile.iter().collect()
+            } else {
+                (0..samples).filter_map(|_| data.volatile.get_index(rng.gen_range(0..len))).collect()
             }
-        }
-        Ok(())
+        } else if len <= samples {
+            data.keys.keys().collect()
+        } else {
+            (0..samples).filter_map(|_| data.keys.get_index(rng.gen_range(0..len))).map(|(k, _)| k).collect()
+        };
+        sampled
+            .into_iter()
+            .filter_map(|key| Some((policy.score(data.keys.get(key)?), key.clone())))
+            .max_by(|a, b| a.0.total_cmp(&b.0))
     }
+}
 
-    /// Iterate all entries (for snapshotting)
-    pub fn iter(&self) -> impl Iterator<Item = (Bytes, KeyEntry)> + '_ {
-        self.data.iter().map(|entry| (entry.key().clone(), entry.value().clone()))
+/// Redis glob matching on raw bytes: `*`, `?`, `[a-z]`, `[^a]` and `\` escapes
+pub fn glob_match(text: &[u8], pattern: &[u8]) -> bool {
+    let (mut t, mut p) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while t < text.len() {
+        let step = match pattern.get(p) {
+            Some(b'*') => {
+                star = Some((p, t));
+                p += 1;
+                continue;
+            }
+            Some(b'?') => Some(1),
+            Some(b'[') => {
+                let (matched, used) = match_class(&pattern[p..], text[t]);
+                matched.then_some(used)
+            }
+            Some(b'\\') if p + 1 < pattern.len() => (pattern[p + 1] == text[t]).then_some(2),
+            Some(c) => (*c == text[t]).then_some(1),
+            None => None,
+        };
+        match (step, star) {
+            (Some(used), _) => {
+                p += used;
+                t += 1;
+            }
+            // Let the last star swallow one more byte and retry.
+            (None, Some((star_p, star_t))) => {
+                star = Some((star_p, star_t + 1));
+                p = star_p + 1;
+                t = star_t + 1;
+            }
+            (None, None) => return false,
+        }
     }
+    pattern[p..].iter().all(|c| *c == b'*')
+}
+
+/// Match one byte against a `[...]` class; returns the result and the class length
+fn match_class(pattern: &[u8], byte: u8) -> (bool, usize) {
+    let mut i = 1;
+    let negate = pattern.get(i) == Some(&b'^');
+    if negate {
+        i += 1;
+    }
+    let mut matched = false;
+    while i < pattern.len() && pattern[i] != b']' {
+        if pattern[i] == b'\\' && i + 1 < pattern.len() {
+            matched |= pattern[i + 1] == byte;
+            i += 2;
+        } else if i + 2 < pattern.len() && pattern[i + 1] == b'-' {
+            let (low, high) = (pattern[i].min(pattern[i + 2]), pattern[i].max(pattern[i + 2]));
+            matched |= (low..=high).contains(&byte);
+            i += 3;
+        } else {
+            matched |= pattern[i] == byte;
+            i += 1;
+        }
+    }
+    (matched != negate, (i + 1).min(pattern.len()))
 }
 
 /// Keyspace - manages multiple databases
 pub struct Keyspace {
     config: KeyspaceConfig,
     databases: Vec<Arc<Database>>,
-    expiry_manager: Arc<ExpiryManager>,
     journal: Arc<Journal>,
-    mutation_tx: mpsc::UnboundedSender<MutationRequest>,
-    _mutation_task: tokio::task::JoinHandle<()>,
-}
-
-/// Mutation request for ordered execution
-struct MutationRequest {
-    batch: Batch,
-    response: oneshot::Sender<Result<(), String>>,
+    /// Keeps journal order and memory order identical
+    commit_lock: Mutex<()>,
 }
 
 impl Keyspace {
-    /// Create a new keyspace
-    pub fn new(
-        config: KeyspaceConfig,
-        expiry_manager: Arc<ExpiryManager>,
-        journal: Arc<Journal>,
-    ) -> Self {
-        let mut databases = Vec::with_capacity(config.max_databases as usize);
-        for i in 0..config.max_databases {
-            databases.push(Arc::new(Database::new(i, expiry_manager.clone())));
+    /// Create a keyspace and rebuild its contents from the journal
+    pub fn new(config: KeyspaceConfig, journal: Arc<Journal>) -> Result<Self, JournalError> {
+        let databases = (0..config.max_databases).map(|i| Arc::new(Database::new(i))).collect();
+        let keyspace = Self { config, databases, journal, commit_lock: Mutex::new(()) };
+        keyspace.journal.replay(1, |batch| {
+            keyspace.check(&batch)?;
+            keyspace.apply(batch.index, &batch.entries);
+            Ok(true)
+        })?;
+        Ok(keyspace)
+    }
+
+    fn check(&self, batch: &Batch) -> Result<(), JournalError> {
+        match batch.entries.iter().find(|e| e.db as usize >= self.databases.len()) {
+            Some(entry) => Err(JournalError::InvalidDatabase(entry.db)),
+            None => Ok(()),
         }
+    }
 
-        let (mutation_tx, mut mutation_rx) = mpsc::unbounded_channel::<MutationRequest>();
-        let databases_clone = databases.clone();
-        let journal_clone = journal.clone();
-
-        let mutation_task = tokio::spawn(async move {
-            while let Some(req) = mutation_rx.recv().await {
-                // Write to journal first
-                let result = journal_clone.append_batch(req.batch.clone()).await;
-
-                match result {
-                    Ok(_) => {
-                        // Apply to databases
-                        let db_idx = req.batch.commit_flags as u8 & 0xF;
-                        if let Some(db) = databases_clone.get(db_idx as usize) {
-                            let apply_result = db.apply_batch(&req.batch);
-                            let _ = req.response.send(apply_result);
-                        } else {
-                            let _ = req.response.send(Err("Invalid database index".to_string()));
-                        }
-                    }
-                    Err(e) => {
-                        let _ = req.response.send(Err(e.to_string()));
-                    }
-                }
+    fn apply(&self, index: u64, entries: &[BatchEntry]) {
+        // Lock every touched database first, so readers see all of the batch or none of it.
+        let touched: BTreeSet<u8> = entries.iter().map(|e| e.db).collect();
+        let mut locked: BTreeMap<u8, RwLockWriteGuard<'_, Data>> =
+            touched.into_iter().map(|i| (i, self.databases[i as usize].data.write())).collect();
+        for entry in entries {
+            let db = locked.get_mut(&entry.db).expect("locked above");
+            if entry.is_flush() {
+                **db = Data::default();
+            } else if let Some(value) = &entry.value {
+                let mut key_entry = KeyEntry::new(value.detached());
+                key_entry.expiry = entry.expiry_ms.map(Deadline::at_millis);
+                key_entry.version = index;
+                db.insert(Bytes::copy_from_slice(&entry.key), key_entry);
+            } else {
+                db.remove(&entry.key);
             }
-        });
-
-        Self {
-            config,
-            databases,
-            expiry_manager,
-            journal,
-            mutation_tx,
-            _mutation_task: mutation_task,
         }
+    }
+
+    /// Journal a batch and apply it as one step. The write must not be acknowledged
+    /// until `journal().wait_durable(appended)` returns.
+    pub fn commit(&self, batch: Batch) -> Result<Appended, JournalError> {
+        let _guard = self.commit_lock.lock();
+        self.commit_locked(batch)
+    }
+
+    fn commit_locked(&self, batch: Batch) -> Result<Appended, JournalError> {
+        self.check(&batch)?;
+        let entries = batch.entries.clone();
+        let appended = self.journal.append(batch)?;
+        self.apply(appended.index, &entries);
+        Ok(appended)
+    }
+
+    /// Execute a mutation batch (ordered, serialized) and wait until it is durable
+    pub async fn execute_batch(&self, batch: Batch) -> Result<(), JournalError> {
+        let appended = self.commit(batch)?;
+        self.journal.wait_durable(appended).await
+    }
+
+    /// Delete up to `limit` expired keys per database. Returns how many were deleted.
+    pub fn sweep_expired(&self, limit: usize) -> Result<usize, JournalError> {
+        // Commits are blocked meanwhile, so a key renewed just now is never in the list.
+        let _guard = self.commit_lock.lock();
+        let mut batch = Batch::new(0, 0);
+        for db in &self.databases {
+            for key in db.due_keys(limit) {
+                batch.add_entry(BatchEntry::delete(key, 0).in_db(db.index));
+            }
+        }
+        let count = batch.len();
+        if count > 0 {
+            // Not acknowledged to anyone, so there is nothing to wait for.
+            let _ = self.commit_locked(batch)?;
+        }
+        Ok(count)
+    }
+
+    /// Evict keys until `needed` more bytes fit in `maxmemory`.
+    /// Returns false when the policy has nothing left to evict.
+    ///
+    /// Like in Redis this runs before a command, not as part of it: writers that are not
+    /// serialized by the caller can together overshoot `maxmemory` by what they write.
+    pub fn make_room(&self, config: &EvictionConfig, needed: usize) -> Result<bool, JournalError> {
+        if config.maxmemory == 0 {
+            return Ok(true);
+        }
+        // Never empty the database for a request that cannot fit anyway.
+        let Some(target) = config.maxmemory.checked_sub(needed) else { return Ok(false) };
+        let _guard = self.commit_lock.lock();
+        while self.total_memory() > target {
+            if config.policy == EvictionPolicy::NoEviction {
+                return Ok(false);
+            }
+            let victim = self
+                .databases
+                .iter()
+                .filter_map(|db| Some((db.index, db.eviction_candidate(config.policy, config.maxmemory_samples)?)))
+                .max_by(|a, b| a.1 .0.total_cmp(&b.1 .0));
+            let Some((db, (_, key))) = victim else { return Ok(false) };
+            let mut batch = Batch::new(0, 0);
+            batch.add_entry(BatchEntry::delete(key, 0).in_db(db));
+            let _ = self.commit_locked(batch)?;
+        }
+        Ok(true)
     }
 
     /// Get database by index
@@ -353,21 +454,6 @@ impl Keyspace {
     /// Get default database
     pub fn default_database(&self) -> Arc<Database> {
         self.databases[self.config.default_database as usize].clone()
-    }
-
-    /// Execute a mutation batch (ordered, serialized)
-    pub async fn execute_batch(&self, batch: Batch) -> Result<(), String> {
-        let (tx, rx) = oneshot::channel();
-        self.mutation_tx.send(MutationRequest { batch, response: tx })
-            .map_err(|_| "Mutation channel closed".to_string())?;
-        rx.await.map_err(|_| "Mutation response dropped".to_string())?
-    }
-
-    /// Execute a batch with specific term/index (for replication)
-    pub async fn execute_batch_at(&self, mut batch: Batch, term: u64, index: u64) -> Result<(), String> {
-        batch.term = term;
-        batch.index = index;
-        self.execute_batch(batch).await
     }
 
     /// Get total keys across all databases
@@ -385,167 +471,78 @@ impl Keyspace {
         self.databases.len()
     }
 
-    /// Flush a specific database
-    pub fn flush_db(&self, index: DbIndex) -> Result<(), String> {
-        if let Some(db) = self.database(index) {
-            db.data.clear();
-            *db.version_counter.lock() += 1;
-            db.keyspace_notify.notify_waiters();
-            Ok(())
-        } else {
-            Err("Database not found".to_string())
-        }
-    }
-
-    /// Flush all databases
-    pub fn flush_all(&self) {
-        for db in &self.databases {
-            db.data.clear();
-            *db.version_counter.lock() += 1;
-            db.keyspace_notify.notify_waiters();
-        }
-    }
-
     /// Get journal reference
-    pub fn journal(&self) -> Arc<Journal> {
-        self.journal.clone()
-    }
-
-    /// Get expiry manager
-    pub fn expiry_manager(&self) -> Arc<ExpiryManager> {
-        self.expiry_manager.clone()
-    }
-}
-
-/// Mutation executor for ordered execution
-pub struct MutationExecutor {
-    keyspace: Arc<Keyspace>,
-    pending: Mutex<Vec<Batch>>,
-    executing: Mutex<bool>,
-}
-
-impl MutationExecutor {
-    pub fn new(keyspace: Arc<Keyspace>) -> Self {
-        Self {
-            keyspace,
-            pending: Mutex::new(Vec::new()),
-            executing: Mutex::new(false),
-        }
-    }
-
-    /// Submit a batch for execution
-    pub async fn submit(&self, batch: Batch) -> Result<(), String> {
-        self.keyspace.execute_batch(batch).await
-    }
-
-    /// Submit multiple batches as a transaction
-    pub async fn submit_transaction(&self, batches: Vec<Batch>) -> Result<(), String> {
-        for batch in batches {
-            self.submit(batch).await?;
-        }
-        Ok(())
+    pub fn journal(&self) -> &Arc<Journal> {
+        &self.journal
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::value::RedisValue;
-    use crate::journal::Batch;
-    use crate::expiry::ExpiryManager;
-    use std::time::Duration;
-    use tempfile::TempDir;
 
-    #[tokio::test]
-    async fn test_keyspace_basic() {
-        let dir = TempDir::new().unwrap();
-        let expiry_manager = Arc::new(ExpiryManager::new(Default::default()));
-        let journal = Arc::new(crate::journal::Journal::new(crate::journal::JournalConfig {
-            directory: dir.path().to_path_buf(),
-            ..Default::default()
-        }).unwrap());
-        let keyspace = Arc::new(Keyspace::new(Default::default(), expiry_manager, journal));
-
-        let db = keyspace.default_database();
-
-        // Set a key
-        let entry = KeyEntry::new(RedisValue::String(Bytes::from("value")));
-        db.set(Bytes::from("key"), entry);
-
-        // Get the key
-        let got = db.get(b"key").unwrap();
-        assert_eq!(got.value, RedisValue::String(Bytes::from("value")));
-
-        // Delete the key
-        let deleted = db.delete(b"key").unwrap();
-        assert_eq!(deleted.value, RedisValue::String(Bytes::from("value")));
-
-        // Key should be gone
-        assert!(db.get(b"key").is_none());
-    }
-
-    #[tokio::test]
-    async fn test_keyspace_execute_batch() {
-        let dir = TempDir::new().unwrap();
-        let expiry_manager = Arc::new(ExpiryManager::new(Default::default()));
-        let journal = Arc::new(crate::journal::Journal::new(crate::journal::JournalConfig {
-            directory: dir.path().to_path_buf(),
-            ..Default::default()
-        }).unwrap());
-        let keyspace = Arc::new(Keyspace::new(Default::default(), expiry_manager, journal));
-
-        let mut batch = Batch::new(1, 0);
-        batch.add_entry(crate::journal::BatchEntry::set(
-            Bytes::from("batch_key"),
-            RedisValue::String(Bytes::from("batch_value")),
-            None,
-            1,
-        ));
-
-        keyspace.execute_batch(batch).await.unwrap();
-
-        let db = keyspace.default_database();
-        let got = db.get(b"batch_key").unwrap();
-        assert_eq!(got.value, RedisValue::String(Bytes::from("batch_value")));
-    }
-
-    #[tokio::test]
-    async fn test_database_scan() {
-        let dir = TempDir::new().unwrap();
-        let expiry_manager = Arc::new(ExpiryManager::new(Default::default()));
-        let journal = Arc::new(crate::journal::Journal::new(crate::journal::JournalConfig {
-            directory: dir.path().to_path_buf(),
-            ..Default::default()
-        }).unwrap());
-        let keyspace = Keyspace::new(Default::default(), expiry_manager, journal);
-
-        let db = keyspace.default_database();
-
-        // Add some keys
-        for i in 0..10 {
-            db.set(Bytes::from(format!("key{}", i)), KeyEntry::new(RedisValue::Integer(i)));
+    #[test]
+    fn scan_returns_every_key_that_stays_while_others_come_and_go() {
+        let db = Database::new(0);
+        for i in 0..200 {
+            db.set(Bytes::from(format!("stay{i}")), KeyEntry::new(RedisValue::Integer(i)));
+            db.set(Bytes::from(format!("gone{i}")), KeyEntry::new(RedisValue::Integer(i)));
         }
-        db.set(Bytes::from("other"), KeyEntry::new(RedisValue::String(Bytes::from("value"))));
+        let mut seen = std::collections::HashSet::new();
+        let (mut cursor, mut round) = (0, 0);
+        loop {
+            let (next, keys) = db.scan(cursor, Some(b"stay*"), 7);
+            seen.extend(keys);
+            for i in 0..4 {
+                db.delete(format!("gone{}", round * 4 + i).as_bytes());
+            }
+            db.set(Bytes::from(format!("new{round}")), KeyEntry::new(RedisValue::Integer(0)));
+            round += 1;
+            cursor = next;
+            if cursor == 0 {
+                break;
+            }
+        }
+        assert_eq!(seen.len(), 200);
+    }
 
-        // Scan with pattern
-        let (cursor, keys) = db.scan(0, Some("key*"), 5);
-        assert_eq!(keys.len(), 5);
-        assert!(cursor > 0);
+    #[test]
+    fn random_key_is_fair_next_to_expired_keys() {
+        let db = Database::new(0);
+        for i in 0..2000 {
+            let dead = KeyEntry::with_expiry(RedisValue::Integer(i), Deadline::at_millis(1));
+            db.set(Bytes::from(format!("dead{i}")), dead);
+        }
+        db.set(Bytes::from("a"), KeyEntry::new(RedisValue::Integer(1)));
+        db.set(Bytes::from("b"), KeyEntry::new(RedisValue::Integer(1)));
+        let a = (0..1000).filter(|_| db.random_key().unwrap() == "a").count();
+        assert!((350..650).contains(&a), "{a} of 1000");
+    }
 
-        // Continue scan
-        let (cursor2, keys2) = db.scan(cursor, Some("key*"), 5);
-        assert_eq!(keys2.len(), 5);
-        assert_eq!(cursor2, 0);
+    #[test]
+    fn memory_and_deadlines_return_to_zero() {
+        let db = Database::new(0);
+        let far = Deadline::at_millis(u64::MAX);
+        db.set(Bytes::from("a"), KeyEntry::with_expiry(RedisValue::Integer(1), far));
+        db.set(Bytes::from("a"), KeyEntry::with_expiry(RedisValue::Integer(2), far));
+        assert_eq!(db.keys_with_expiry(), 1);
+        db.set(Bytes::from("a"), KeyEntry::new(RedisValue::String(Bytes::from("longer value"))));
+        assert_eq!(db.keys_with_expiry(), 0);
+        db.delete(b"a");
+        assert_eq!(db.memory_usage(), 0);
     }
 
     #[test]
     fn test_glob_match() {
-        assert!(Database::glob_match("hello", "hello"));
-        assert!(Database::glob_match("hello", "he*"));
-        assert!(Database::glob_match("hello", "*lo"));
-        assert!(Database::glob_match("hello", "h?llo"));
-        assert!(Database::glob_match("hello", "*"));
-        assert!(!Database::glob_match("hello", "hell"));
-        assert!(!Database::glob_match("hello", "world"));
+        let matches = |text: &str, pattern: &str| glob_match(text.as_bytes(), pattern.as_bytes());
+        for pattern in ["hello", "he*", "*lo", "h?llo", "*", "h[a-e]llo", "h[^x]llo", "h\\ello", "*l*l*", "hello**"] {
+            assert!(matches("hello", pattern), "{pattern}");
+        }
+        for pattern in ["hell", "world", "h[^e]llo", "h[xyz]llo", "hello?", "", "*x*"] {
+            assert!(!matches("hello", pattern), "{pattern}");
+        }
+        assert!(matches("a*b", "a\\*b") && !matches("axb", "a\\*b"));
+        assert!(glob_match(&[0xff, 0x00], &[0xff, b'?']));
+        assert!(!glob_match(&[b'a'; 5000], "a*".repeat(50).as_bytes().iter().copied().chain(*b"b").collect::<Vec<_>>().as_slice()));
     }
 }

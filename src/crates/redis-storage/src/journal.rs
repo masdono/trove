@@ -2,18 +2,18 @@
 //! Implements F023: Encode length, version, term, index, batch, checksum and absolute deadlines
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
-use crc32fast::Hasher;
-use parking_lot::RwLock;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use smallvec::SmallVec;
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 use thiserror::Error;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{watch, Notify};
 
-use crate::value::{RedisValue, ValueType};
+use crate::value::RedisValue;
 
 /// Journal configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,6 +69,17 @@ pub enum JournalError {
     EntryTooLarge { size: usize, max: usize },
     #[error("Journal closed")]
     Closed,
+    #[error("Journal stopped after a failed write or fsync; restart to recover")]
+    Failed,
+    #[error("Journal is readable up to entry {found}, but entry {committed} was already confirmed. \
+             Restore a backup, or delete the COMMITTED file to accept the loss")]
+    CommittedDataLost { found: u64, committed: u64 },
+    #[error("Entry was removed by a journal truncation")]
+    Truncated,
+    #[error("Journal directory {0} is in use by another process")]
+    Locked(PathBuf),
+    #[error("Invalid database index {0}")]
+    InvalidDatabase(u8),
     #[error("Invalid term: expected {expected}, got {actual}")]
     InvalidTerm { expected: u64, actual: u64 },
     #[error("Invalid index: expected {expected}, got {actual}")]
@@ -92,8 +103,10 @@ pub struct EntryHeader {
 
 impl EntryHeader {
     pub const MAGIC: u32 = 0x5245444A; // "REDJ"
-    pub const SIZE: usize = 44; // Fixed size in bytes
-    pub const VERSION: u16 = 1;
+    pub const SIZE: usize = 48; // Fields plus a CRC32 of their own
+    /// Version 1 had no header checksum. No server ever wrote it (the `redis-server` binary
+    /// did not start a server), so there is no reader for it.
+    pub const VERSION: u16 = 2;
 
     pub fn new(term: u64, index: u64, timestamp_ms: u64, batch_count: u32, payload_len: u32, checksum: u32) -> Self {
         Self {
@@ -119,6 +132,10 @@ impl EntryHeader {
         buf.put_u32(self.batch_count);
         buf.put_u32(self.payload_len);
         buf.put_u32(self.checksum);
+        // The header has its own checksum, so a damaged length is never mistaken for a torn write.
+        let start = buf.len() - (Self::SIZE - 4);
+        let header_checksum = crc32fast::hash(&buf[start..]);
+        buf.put_u32(header_checksum);
     }
 
     pub fn decode(buf: &mut Bytes) -> Result<Self, JournalError> {
@@ -129,6 +146,7 @@ impl EntryHeader {
             });
         }
 
+        let computed = crc32fast::hash(&buf[..Self::SIZE - 4]);
         let magic = buf.get_u32();
         if magic != Self::MAGIC {
             return Err(JournalError::CorruptedEntry {
@@ -138,6 +156,12 @@ impl EntryHeader {
         }
 
         let version = buf.get_u16();
+        if version != Self::VERSION {
+            return Err(JournalError::CorruptedEntry {
+                offset: 0,
+                reason: format!("Unsupported entry version {}", version),
+            });
+        }
         let flags = buf.get_u16();
         let term = buf.get_u64();
         let index = buf.get_u64();
@@ -145,6 +169,10 @@ impl EntryHeader {
         let batch_count = buf.get_u32();
         let payload_len = buf.get_u32();
         let checksum = buf.get_u32();
+        let header_checksum = buf.get_u32();
+        if header_checksum != computed {
+            return Err(JournalError::ChecksumMismatch { expected: header_checksum, actual: computed });
+        }
 
         Ok(Self {
             magic,
@@ -160,9 +188,7 @@ impl EntryHeader {
     }
 
     pub fn verify_checksum(&self, payload: &[u8]) -> Result<(), JournalError> {
-        let mut hasher = Hasher::new();
-        hasher.update(payload);
-        let computed = hasher.finalize();
+        let computed = crc32fast::hash(payload);
         if computed != self.checksum {
             return Err(JournalError::ChecksumMismatch {
                 expected: self.checksum,
@@ -181,9 +207,28 @@ pub struct BatchEntry {
     pub expiry_ms: Option<u64>,    // Absolute deadline
     pub version: u64,              // For optimistic locking
     pub flags: u32,                // Operation flags
+    pub db: u8,                    // Target database
 }
 
 impl BatchEntry {
+    const DELETE: u32 = 1;
+    const FLUSH: u32 = 2;
+
+    /// Target another database than 0
+    pub fn in_db(mut self, db: u8) -> Self {
+        self.db = db;
+        self
+    }
+
+    /// Remove every key of a database
+    pub fn flush(db: u8) -> Self {
+        Self { key: Bytes::new(), value: None, expiry_ms: None, version: 0, flags: Self::FLUSH, db }
+    }
+
+    pub fn is_flush(&self) -> bool {
+        self.flags & Self::FLUSH != 0
+    }
+
     pub fn set(key: Bytes, value: RedisValue, expiry_ms: Option<u64>, version: u64) -> Self {
         Self {
             key,
@@ -191,6 +236,7 @@ impl BatchEntry {
             expiry_ms,
             version,
             flags: 0,
+            db: 0,
         }
     }
 
@@ -200,12 +246,13 @@ impl BatchEntry {
             value: None,
             expiry_ms: None,
             version,
-            flags: 1, // DELETE flag
+            flags: Self::DELETE,
+            db: 0,
         }
     }
 
     pub fn is_delete(&self) -> bool {
-        self.value.is_none()
+        self.flags & Self::DELETE != 0
     }
 }
 
@@ -265,6 +312,7 @@ impl Batch {
             }
 
             // Expiry
+            buf.put_u8(entry.expiry_ms.is_some() as u8);
             buf.put_u64(entry.expiry_ms.unwrap_or(0));
 
             // Version
@@ -272,13 +320,14 @@ impl Batch {
 
             // Flags
             buf.put_u32(entry.flags);
+            buf.put_u8(entry.db);
         }
 
         Ok(buf.freeze())
     }
 
     pub fn decode(mut buf: Bytes) -> Result<Self, JournalError> {
-        if buf.remaining() < 28 {
+        if buf.remaining() < 32 {
             return Err(JournalError::CorruptedEntry {
                 offset: 0,
                 reason: "Insufficient data for batch header".to_string(),
@@ -291,7 +340,7 @@ impl Batch {
         let commit_flags = buf.get_u32();
         let entry_count = buf.get_u32();
 
-        let mut entries = Vec::with_capacity(entry_count as usize);
+        let mut entries = Vec::new();
 
         for _ in 0..entry_count {
             if buf.remaining() < 4 {
@@ -340,14 +389,15 @@ impl Batch {
                 None
             };
 
-            if buf.remaining() < 8 {
+            if buf.remaining() < 9 {
                 return Err(JournalError::CorruptedEntry {
                     offset: 0,
                     reason: "Insufficient data for expiry".to_string(),
                 });
             }
+            let has_expiry = buf.get_u8() == 1;
             let expiry_ms = buf.get_u64();
-            let expiry = if expiry_ms == 0 { None } else { Some(expiry_ms) };
+            let expiry = has_expiry.then_some(expiry_ms);
 
             if buf.remaining() < 8 {
                 return Err(JournalError::CorruptedEntry {
@@ -357,13 +407,14 @@ impl Batch {
             }
             let version = buf.get_u64();
 
-            if buf.remaining() < 4 {
+            if buf.remaining() < 5 {
                 return Err(JournalError::CorruptedEntry {
                     offset: 0,
                     reason: "Insufficient data for flags".to_string(),
                 });
             }
             let flags = buf.get_u32();
+            let db = buf.get_u8();
 
             entries.push(BatchEntry {
                 key,
@@ -371,6 +422,7 @@ impl Batch {
                 expiry_ms: expiry,
                 version,
                 flags,
+                db,
             });
         }
 
@@ -384,525 +436,628 @@ impl Batch {
     }
 }
 
-/// Journal segment file
+/// Journal segment file, opened in append mode so reads can never move the write position
 struct Segment {
     path: PathBuf,
     file: File,
-    writer: BufWriter<File>,
-    current_offset: u64,
-    size: u64,
+    len: u64,
+    /// Index of the first entry, or of the entry that will be written first
+    first_index: u64,
 }
 
 impl Segment {
-    fn create(path: PathBuf) -> Result<Self, JournalError> {
-        let file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .read(true)
-            .open(&path)?;
-        let writer = BufWriter::new(file.try_clone()?);
-        let metadata = file.metadata()?;
-        Ok(Self {
-            path,
-            file,
-            writer,
-            current_offset: metadata.len(),
-            size: metadata.len(),
-        })
+    fn create(dir: &Path, id: u64, first_index: u64) -> Result<Self, JournalError> {
+        let path = dir.join(format!("segment-{:08}.log", id));
+        let file = OpenOptions::new().create_new(true).append(true).read(true).open(&path)?;
+        sync_dir(dir)?;
+        Ok(Self { path, file, len: 0, first_index })
     }
 
     fn open(path: PathBuf) -> Result<Self, JournalError> {
-        let file = OpenOptions::new()
-            .write(true)
-            .read(true)
-            .open(&path)?;
-        let writer = BufWriter::new(file.try_clone()?);
-        let metadata = file.metadata()?;
-        Ok(Self {
-            path,
-            file,
-            writer,
-            current_offset: metadata.len(),
-            size: metadata.len(),
+        let file = OpenOptions::new().append(true).read(true).open(&path)?;
+        let len = file.metadata()?.len();
+        Ok(Self { path, file, len, first_index: 0 })
+    }
+
+    /// Visit every record in order. The callback returns false to stop.
+    fn for_each(
+        &self,
+        mut visit: impl FnMut(u64, &EntryHeader, Bytes) -> Result<bool, JournalError>,
+    ) -> Result<(), JournalError> {
+        let data = Bytes::from(std::fs::read(&self.path)?);
+        let mut offset = 0;
+        while offset < data.len() {
+            match parse_record(&data, offset) {
+                Record::Valid(header, payload) => {
+                    let next = offset + EntryHeader::SIZE + payload.len();
+                    if !visit(offset as u64, &header, payload)? {
+                        return Ok(());
+                    }
+                    offset = next;
+                }
+                Record::Torn => return Err(corrupted(offset, "Unexpected end of segment")),
+                Record::Corrupt(reason) => return Err(corrupted(offset, &reason)),
+            }
+        }
+        Ok(())
+    }
+
+    fn truncate(&mut self, len: u64) -> Result<(), JournalError> {
+        self.file.set_len(len)?;
+        self.file.sync_all()?;
+        self.len = len;
+        Ok(())
+    }
+
+    /// Archive and cut an incomplete record left by a crash during the last write.
+    /// Any other damage is an error and leaves the file untouched.
+    /// So is a tail that reaches back into entries up to `committed`.
+    fn repair_tail(&mut self, mut index: u64, committed: u64) -> Result<(), JournalError> {
+        let data = Bytes::from(std::fs::read(&self.path)?);
+        let mut offset = 0;
+        loop {
+            if offset == data.len() {
+                return Ok(());
+            }
+            match parse_record(&data, offset) {
+                Record::Valid(header, payload) => {
+                    index = header.index;
+                    offset += EntryHeader::SIZE + payload.len();
+                }
+                Record::Corrupt(reason) => return Err(corrupted(offset, &reason)),
+                Record::Torn => break,
+            }
+        }
+        if index < committed {
+            return Err(JournalError::CommittedDataLost { found: index, committed });
+        }
+        let archive = self.path.with_extension(format!("torn-{}", current_timestamp_ms()));
+        let mut file = File::create(&archive)?;
+        file.write_all(&data[offset..])?;
+        file.sync_all()?;
+        sync_dir(self.path.parent().expect("segments live in a directory"))?;
+        tracing::warn!(segment = %self.path.display(), offset, archive = %archive.display(), "removed incomplete journal tail");
+        self.truncate(offset as u64)
+    }
+}
+
+enum Record {
+    Valid(EntryHeader, Bytes),
+    /// The file ends before the record does
+    Torn,
+    Corrupt(String),
+}
+
+fn parse_record(data: &Bytes, offset: usize) -> Record {
+    let rest = data.slice(offset..);
+    // Some filesystems extend a file with zeros when power fails before the data is written.
+    if rest.len() < EntryHeader::SIZE || rest.iter().all(|b| *b == 0) {
+        return Record::Torn;
+    }
+    let header = match EntryHeader::decode(&mut rest.clone()) {
+        Ok(header) => header,
+        Err(e) => return Record::Corrupt(e.to_string()),
+    };
+    let end = EntryHeader::SIZE + header.payload_len as usize;
+    if rest.len() < end {
+        return Record::Torn;
+    }
+    let payload = rest.slice(EntryHeader::SIZE..end);
+    match header.verify_checksum(&payload) {
+        Ok(()) => Record::Valid(header, payload),
+        Err(e) => Record::Corrupt(e.to_string()),
+    }
+}
+
+fn corrupted(offset: usize, reason: &str) -> JournalError {
+    JournalError::CorruptedEntry { offset: offset as u64, reason: reason.to_string() }
+}
+
+/// Make file creation and removal durable
+fn sync_dir(dir: &Path) -> Result<(), JournalError> {
+    #[cfg(unix)]
+    File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+/// Remembers the last entry known to be on disk, to tell damage to confirmed entries from a
+/// write that a crash cut short. It is written after the fsync it reports and not synced
+/// itself, so after a power failure it may be behind, but never ahead.
+struct CommitMark(File);
+
+impl CommitMark {
+    fn open(dir: &Path) -> Result<(Self, u64), JournalError> {
+        let mut file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(dir.join("COMMITTED"))?;
+        let mut data = Vec::new();
+        file.read_to_end(&mut data)?;
+        let index = match <[u8; 12]>::try_from(data.as_slice()) {
+            Ok(data) if crc32fast::hash(&data[..8]).to_be_bytes() == data[8..] => (&data[..8]).get_u64(),
+            _ => {
+                if !data.is_empty() {
+                    tracing::warn!("COMMITTED file is unreadable; a damaged journal tail cannot be detected this time");
+                    // Otherwise surplus bytes would keep it unreadable for ever.
+                    file.set_len(0)?;
+                }
+                0
+            }
+        };
+        Ok((Self(file), index))
+    }
+
+    fn write(&self, index: u64) -> std::io::Result<()> {
+        let mut data = index.to_be_bytes().to_vec();
+        data.extend(crc32fast::hash(&data).to_be_bytes());
+        let mut file = &self.0;
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&data)
+    }
+}
+
+struct Inner {
+    segments: Vec<Segment>,
+    next_segment_id: u64,
+    term: u64,
+    index: u64,
+    unsynced_writes: u32,
+}
+
+/// What is known to be on disk. After a failure `index` never moves again.
+#[derive(Clone, Copy)]
+struct Durable {
+    index: u64,
+    failed: bool,
+    /// Replaced by truncation, after which an index may name a different entry
+    epoch: u64,
+}
+
+/// Unique across every journal of this process, so a token never fits another journal
+fn next_epoch() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Identifies one appended entry, also after a truncation reuses its index
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "a write must not be acknowledged before wait_durable"]
+pub struct Appended {
+    pub index: u64,
+    epoch: u64,
+}
+
+struct Shared {
+    config: JournalConfig,
+    inner: Mutex<Inner>,
+    durable: watch::Sender<Durable>,
+    /// Held during every fsync. Taken after `inner`, never before it.
+    sync_lock: Mutex<CommitMark>,
+    dirty: Notify,
+}
+
+impl Shared {
+    fn fail(&self) {
+        self.durable.send_modify(|d| d.failed = true);
+    }
+
+    /// The only place that fsyncs journal data. One at a time, and the result is published
+    /// before the next one starts: the kernel reports a write error only once.
+    fn sync_file(&self, file: &File, index: u64, epoch: u64) -> Result<(), JournalError> {
+        let mark = self.sync_lock.lock();
+        if self.durable.borrow().failed {
+            return Err(JournalError::Failed);
+        }
+        if let Err(e) = file.sync_data() {
+            tracing::error!(error = %e, "journal fsync failed; refusing further writes");
+            // Never retry: the kernel may already have dropped the dirty pages.
+            self.fail();
+            return Err(e.into());
+        }
+        let durable = *self.durable.borrow();
+        if durable.epoch == epoch && index > durable.index {
+            if let Err(e) = mark.write(index) {
+                // The data itself is safe; only a later damage check gets weaker.
+                tracing::warn!(error = %e, "could not update the COMMITTED file");
+            }
+        }
+        self.durable.send_modify(|d| {
+            if !d.failed && d.epoch == epoch {
+                d.index = d.index.max(index);
+            }
+        });
+        Ok(())
+    }
+
+    /// One fsync covers every batch appended before it started.
+    async fn sync_current(self: &Arc<Self>) {
+        let (file, index, epoch) = {
+            let mut inner = self.inner.lock();
+            let durable = *self.durable.borrow();
+            if durable.failed || inner.index == durable.index {
+                return;
+            }
+            inner.unsynced_writes = 0;
+            let segment = inner.segments.last().expect("journal always has a segment");
+            (segment.file.try_clone(), inner.index, durable.epoch)
+        };
+        let shared = self.clone();
+        let done = tokio::task::spawn_blocking(move || match file {
+            Ok(file) => {
+                // Failures are published by sync_file itself.
+                let _ = shared.sync_file(&file, index, epoch);
+            }
+            Err(_) => shared.fail(),
         })
+        .await;
+        if done.is_err() {
+            self.fail();
+        }
     }
 
-    fn write(&mut self, data: &[u8]) -> Result<u64, JournalError> {
-        let offset = self.current_offset;
-        self.writer.write_all(data)?;
-        self.current_offset += data.len() as u64;
-        self.size = self.current_offset;
-        Ok(offset)
-    }
-
-    fn flush(&mut self) -> Result<(), JournalError> {
-        self.writer.flush()?;
-        self.file.sync_data()?;
-        Ok(())
-    }
-
-    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> Result<(), JournalError> {
-        self.file.seek(SeekFrom::Start(offset))?;
-        self.file.read_exact(buf)?;
-        Ok(())
-    }
-
-    fn len(&self) -> u64 {
-        self.size
+    async fn run_flusher(self: Arc<Self>) {
+        loop {
+            match self.config.sync_policy {
+                SyncPolicy::Never => return,
+                SyncPolicy::EveryNMillis(ms) => tokio::time::sleep(Duration::from_millis(ms.max(1))).await,
+                SyncPolicy::EveryWrite | SyncPolicy::EveryNWrites(_) => self.dirty.notified().await,
+            }
+            self.sync_current().await;
+        }
     }
 }
 
 /// Append-only journal for durable mutation logging
 pub struct Journal {
-    config: JournalConfig,
-    segments: Arc<RwLock<Vec<Arc<Mutex<Segment>>>>>,
-    current_segment: Arc<RwLock<Option<Arc<Mutex<Segment>>>>>,
-    next_segment_id: Arc<RwLock<u64>>,
-    term: Arc<RwLock<u64>>,
-    index: Arc<RwLock<u64>>,
-    commit_index: Arc<RwLock<u64>>,
-    write_tx: mpsc::UnboundedSender<WriteRequest>,
-    _write_task: tokio::task::JoinHandle<()>,
+    shared: Arc<Shared>,
+    flusher: tokio::task::JoinHandle<()>,
+    /// Held for the life of the journal; two writers would corrupt it
+    _lock: File,
 }
 
-/// Write request for async journal writes
-struct WriteRequest {
-    batch: Batch,
-    response: oneshot::Sender<Result<u64, JournalError>>,
+impl Drop for Journal {
+    fn drop(&mut self) {
+        self.flusher.abort();
+        // Abort does not stop an fsync that is already running. Wait for it, and turn away one
+        // that has not started, before the directory lock is released to another journal.
+        let _guard = self.shared.sync_lock.lock();
+        self.shared.fail();
+    }
 }
 
 impl Journal {
-    /// Create a new journal
+    /// Open the journal, verifying every record and repairing an incomplete tail
     pub fn new(config: JournalConfig) -> Result<Self, JournalError> {
         std::fs::create_dir_all(&config.directory)?;
+        let lock = OpenOptions::new().create(true).truncate(false).write(true).open(config.directory.join("LOCK"))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Err(JournalError::Locked(config.directory)),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
 
-        // Find existing segments
+        let mut ids = Vec::new();
+        for entry in std::fs::read_dir(&config.directory)? {
+            let name = entry?.file_name().to_string_lossy().into_owned();
+            let id = name.strip_prefix("segment-").and_then(|n| n.strip_suffix(".log")).and_then(|n| n.parse::<u64>().ok());
+            if let Some(id) = id {
+                ids.push((id, name));
+            }
+        }
+        ids.sort();
+        let next_segment_id = ids.last().map_or(1, |(id, _)| id + 1);
+
         let mut segments = Vec::new();
-        let mut max_segment_id = 0;
-        let mut max_index = 0;
-        let mut max_term = 0;
-
-        let mut entries = std::fs::read_dir(&config.directory)?
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().starts_with("segment-"))
-            .collect::<Vec<_>>();
-
-        entries.sort_by_key(|e| e.file_name());
-
-        for entry in entries {
-            let path = entry.path();
-            let mut segment = Segment::open(path)?;
-            // Read last entry to get term/index
-            if let Ok(Some((term, index))) = Self::read_last_entry(&mut segment) {
-                max_term = max_term.max(term);
-                max_index = max_index.max(index);
+        for (_, name) in ids {
+            segments.push(Segment::open(config.directory.join(name))?);
+        }
+        let (mark, committed) = CommitMark::open(&config.directory)?;
+        let (mut term, mut index) = (0, 0);
+        let count = segments.len();
+        for (i, segment) in segments.iter_mut().enumerate() {
+            if i + 1 == count {
+                segment.repair_tail(index, committed)?;
             }
-            segments.push(Arc::new(Mutex::new(segment)));
-            // Extract segment ID from filename
-            if let Some(stem) = entry.path().file_stem() {
-                if let Some(id_str) = stem.to_string_lossy().strip_prefix("segment-") {
-                    if let Ok(id) = id_str.parse::<u64>() {
-                        max_segment_id = max_segment_id.max(id);
-                    }
+            segment.first_index = index + 1;
+            segment.for_each(|offset, header, _| {
+                if header.index != index + 1 || header.term < term {
+                    return Err(corrupted(
+                        offset as usize,
+                        &format!("Entry {} (term {}) does not follow entry {} (term {})", header.index, header.term, index, term),
+                    ));
                 }
-            }
+                (term, index) = (header.term, header.index);
+                Ok(true)
+            })?;
         }
 
-        let next_segment_id = max_segment_id + 1;
+        if index < committed {
+            return Err(JournalError::CommittedDataLost { found: index, committed });
+        }
 
-        // Create initial segment if none exist
-        let current_segment = if segments.is_empty() {
-            let segment = Arc::new(Mutex::new(Self::create_segment(&config.directory, next_segment_id)?));
-            segments.push(segment.clone());
-            Some(segment)
-        } else {
-            None
-        };
+        let mut inner = Inner { segments, next_segment_id, term, index, unsynced_writes: 0 };
+        if inner.segments.is_empty() {
+            inner.segments.push(Segment::create(&config.directory, next_segment_id, 1)?);
+            inner.next_segment_id += 1;
+        }
+        // What was read back may still only be in the page cache.
+        inner.segments.last().expect("segment").file.sync_data()?;
+        mark.write(index)?;
 
-        // Create RwLock wrappers for shared state
-        let segments = Arc::new(RwLock::new(segments));
-        let current_segment = Arc::new(RwLock::new(current_segment));
-        let next_segment_id = Arc::new(RwLock::new(next_segment_id));
-        let term = Arc::new(RwLock::new(max_term));
-        let index = Arc::new(RwLock::new(max_index));
-        let commit_index = Arc::new(RwLock::new(max_index));
-
-        let (write_tx, mut write_rx) = mpsc::unbounded_channel::<WriteRequest>();
-
-        let config_clone = config.clone();
-        let segments_ref = segments.clone();
-        let current_segment_ref = current_segment.clone();
-        let next_segment_id_ref = next_segment_id.clone();
-        let term_ref = term.clone();
-        let index_ref = index.clone();
-        let commit_index_ref = commit_index.clone();
-
-        let write_task = tokio::spawn(async move {
-            while let Some(req) = write_rx.recv().await {
-                let result = Self::write_batch_internal(
-                    &config_clone,
-                    &segments_ref,
-                    &current_segment_ref,
-                    &next_segment_id_ref,
-                    &term_ref,
-                    &index_ref,
-                    &commit_index_ref,
-                    req.batch,
-                ).await;
-                let _ = req.response.send(result);
-            }
-        });
-
-        Ok(Self {
+        let shared = Arc::new(Shared {
             config,
-            segments,
-            current_segment,
-            next_segment_id,
-            term,
-            index,
-            commit_index,
-            write_tx,
-            _write_task: write_task,
-        })
-    }
-
-    /// Create a new segment file
-    fn create_segment(dir: &Path, id: u64) -> Result<Segment, JournalError> {
-        let path = dir.join(format!("segment-{:08}.log", id));
-        Segment::create(path)
-    }
-
-    /// Read the last entry from a segment to get term/index
-    fn read_last_entry(segment: &mut Segment) -> Result<Option<(u64, u64)>, JournalError> {
-        let len = segment.len();
-        if len < EntryHeader::SIZE as u64 {
-            return Ok(None);
-        }
-
-        // Read backwards to find last valid entry
-        let mut offset = len;
-        let mut buf = vec![0u8; 4096];
-
-        while offset > 0 {
-            let read_len = std::cmp::min(buf.len() as u64, offset) as usize;
-            offset -= read_len as u64;
-            segment.read_at(offset, &mut buf[..read_len])?;
-
-            // Search for magic number from end
-            for i in (0..read_len.saturating_sub(4)).rev() {
-                if &buf[i..i+4] == &EntryHeader::MAGIC.to_be_bytes() {
-                    // Found potential header, try to decode
-                    let mut header_buf = Bytes::copy_from_slice(&buf[i..]);
-                    if let Ok(header) = EntryHeader::decode(&mut header_buf) {
-                        return Ok(Some((header.term, header.index)));
-                    }
-                }
-            }
-
-            if offset == 0 {
-                break;
-            }
-        }
-
-        Ok(None)
+            inner: Mutex::new(inner),
+            durable: watch::Sender::new(Durable { index, failed: false, epoch: next_epoch() }),
+            sync_lock: Mutex::new(mark),
+            dirty: Notify::new(),
+        });
+        let flusher = tokio::spawn(shared.clone().run_flusher());
+        Ok(Self { shared, flusher, _lock: lock })
     }
 
     /// Get current term
     pub fn term(&self) -> u64 {
-        *self.term.read()
+        self.shared.inner.lock().term
     }
 
-    /// Get current index
+    /// Get the last appended index
     pub fn index(&self) -> u64 {
-        *self.index.read()
+        self.shared.inner.lock().index
     }
 
-    /// Get commit index
+    /// Get the last index known to be on disk
     pub fn commit_index(&self) -> u64 {
-        *self.commit_index.read()
+        self.shared.durable.borrow().index
     }
 
-    /// Set term (for leadership changes)
+    /// Raise the term (for leadership changes). Terms never go back.
     pub fn set_term(&self, term: u64) {
-        *self.term.write() = term;
+        let mut inner = self.shared.inner.lock();
+        inner.term = inner.term.max(term);
     }
 
-    /// Append a batch to the journal (async)
-    pub async fn append_batch(&self, mut batch: Batch) -> Result<u64, JournalError> {
-        let term = *self.term.read();
-        let index = *self.index.read();
+    /// Append a batch and wait until the sync policy considers it safe. Returns its index.
+    pub async fn append_batch(&self, batch: Batch) -> Result<u64, JournalError> {
+        let appended = self.append(batch)?;
+        self.wait_durable(appended).await?;
+        Ok(appended.index)
+    }
 
-        batch.term = term;
-        batch.index = index + 1;
+    /// Append a batch without waiting for fsync. Callers must not acknowledge the
+    /// write before `wait_durable` returns.
+    pub fn append(&self, mut batch: Batch) -> Result<Appended, JournalError> {
+        let config = &self.shared.config;
+        let mut inner = self.shared.inner.lock();
+        let durable = *self.shared.durable.borrow();
+        if durable.failed {
+            return Err(JournalError::Failed);
+        }
+        batch.term = inner.term;
+        batch.index = inner.index + 1;
         batch.timestamp_ms = current_timestamp_ms();
 
-        let (tx, rx) = oneshot::channel();
-        self.write_tx.send(WriteRequest { batch, response: tx })
-            .map_err(|_| JournalError::Closed)?;
-
-        rx.await.map_err(|_| JournalError::Closed)?
-    }
-
-    /// Internal batch writing logic
-    async fn write_batch_internal(
-        config: &JournalConfig,
-        segments: &RwLock<Vec<Arc<Mutex<Segment>>>>,
-        current_segment: &RwLock<Option<Arc<Mutex<Segment>>>>,
-        next_segment_id: &RwLock<u64>,
-        _term: &RwLock<u64>,
-        index: &RwLock<u64>,
-        commit_index: &RwLock<u64>,
-        batch: Batch,
-    ) -> Result<u64, JournalError> {
-        // Encode batch
         let payload = batch.encode()?;
-        let payload_len = payload.len() as u32;
-
-        // Compute checksum
-        let mut hasher = Hasher::new();
-        hasher.update(&payload);
-        let checksum = hasher.finalize();
-
-        // Create header
+        let payload_len = u32::try_from(payload.len())
+            .map_err(|_| JournalError::EntryTooLarge { size: payload.len(), max: u32::MAX as usize })?;
         let header = EntryHeader::new(
             batch.term,
             batch.index,
             batch.timestamp_ms,
             batch.entries.len() as u32,
             payload_len,
-            checksum,
+            crc32fast::hash(&payload),
         );
+        let mut record = BytesMut::with_capacity(EntryHeader::SIZE + payload.len());
+        header.encode(&mut record);
+        record.put_slice(&payload);
 
-        // Serialize header + payload
-        let mut buf = BytesMut::with_capacity(EntryHeader::SIZE + payload_len as usize);
-        header.encode(&mut buf);
-        buf.put_slice(&payload);
-
-        // Write to current segment
-        let mut current = current_segment.write();
-        let segment = if let Some(ref seg) = *current {
-            if seg.lock().unwrap().len() + buf.len() as u64 > config.segment_size as u64 {
-                // Rotate segment
-                drop(current);
-                let mut current = current_segment.write();
-                let mut next_id = next_segment_id.write();
-                let new_segment = Arc::new(Mutex::new(Self::create_segment(&config.directory, *next_id)?));
-                *next_id += 1;
-                segments.write().push(new_segment.clone());
-                *current = Some(new_segment.clone());
-                new_segment
-            } else {
-                seg.clone()
-            }
-        } else {
-            let mut next_id = next_segment_id.write();
-            let new_segment = Arc::new(Mutex::new(Self::create_segment(&config.directory, *next_id)?));
-            *next_id += 1;
-            segments.write().push(new_segment.clone());
-            *current = Some(new_segment.clone());
-            new_segment
-        };
-
-        // Write entry
-        let offset = segment.lock().unwrap().write(&buf)?;
-
-        // Flush based on sync policy
-        match config.sync_policy {
-            SyncPolicy::EveryWrite => {
-                segment.lock().unwrap().flush()?;
-            }
-            SyncPolicy::EveryNWrites(n) => {
-                // TODO: Track write count
-                if *index.read() % n as u64 == 0 {
-                    segment.lock().unwrap().flush()?;
-                }
-            }
-            SyncPolicy::EveryNMillis(_) => {
-                // TODO: Implement timer-based flush
-            }
-            SyncPolicy::Never => {}
+        let current = inner.segments.last().expect("journal always has a segment");
+        if current.len > 0 && current.len + record.len() as u64 > config.segment_size as u64 {
+            // Older segments are always fully synced, so the flusher only handles the last one.
+            self.shared.sync_file(&current.file, inner.index, durable.epoch)?;
+            // Taken even if creation fails half way: a retry must not meet the leftover file.
+            let id = inner.next_segment_id;
+            inner.next_segment_id += 1;
+            let segment = Segment::create(&config.directory, id, batch.index)?;
+            inner.segments.push(segment);
         }
 
-        // Update index
-        *index.write() = batch.index;
-        *commit_index.write() = batch.index;
+        let segment = inner.segments.last_mut().expect("journal always has a segment");
+        if let Err(e) = segment.file.write_all(&record) {
+            // A full disk is harmless once the partial record is removed. Any other error may
+            // be about earlier records that never reached the disk, so it is final.
+            let disk_full = matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded);
+            if segment.file.set_len(segment.len).is_err() || !disk_full {
+                self.shared.fail();
+            }
+            return Err(e.into());
+        }
+        segment.len += record.len() as u64;
+        inner.index = batch.index;
+        match config.sync_policy {
+            SyncPolicy::EveryWrite => self.shared.dirty.notify_one(),
+            SyncPolicy::EveryNWrites(n) => {
+                inner.unsynced_writes += 1;
+                if inner.unsynced_writes >= n {
+                    self.shared.dirty.notify_one();
+                }
+            }
+            SyncPolicy::EveryNMillis(_) | SyncPolicy::Never => {}
+        }
+        Ok(Appended { index: batch.index, epoch: durable.epoch })
+    }
 
-        Ok(offset)
+    /// Wait until the entry is as safe as the sync policy promises: on disk for `EveryWrite`,
+    /// fewer than n writes ahead of the disk for `EveryNWrites`. The others return at once. Any truncation after the append makes this fail,
+    /// even if the entry itself was kept: the caller has to treat the outcome as unknown.
+    pub async fn wait_durable(&self, entry: Appended) -> Result<(), JournalError> {
+        let mut durable = self.shared.durable.subscribe();
+        let allowed_behind = match self.shared.config.sync_policy {
+            SyncPolicy::EveryWrite => 0,
+            SyncPolicy::EveryNWrites(n) => u64::from(n.saturating_sub(1)),
+            SyncPolicy::EveryNMillis(_) | SyncPolicy::Never => u64::MAX,
+        };
+        let state = *durable
+            .wait_for(|d| d.failed || d.epoch != entry.epoch || entry.index.saturating_sub(d.index) <= allowed_behind)
+            .await
+            .map_err(|_| JournalError::Closed)?;
+        if state.epoch != entry.epoch {
+            return Err(JournalError::Truncated);
+        }
+        if state.failed && state.index < entry.index {
+            return Err(JournalError::Failed);
+        }
+        Ok(())
+    }
+
+    /// Wait until everything appended so far is safe. Replies to reads need this too:
+    /// a batch is visible in memory before its fsync finishes, and stays so if that fails.
+    pub async fn barrier(&self) -> Result<(), JournalError> {
+        let last = {
+            let inner = self.shared.inner.lock();
+            let durable = *self.shared.durable.borrow();
+            if durable.failed {
+                return Err(JournalError::Failed);
+            }
+            Appended { index: inner.index, epoch: durable.epoch }
+        };
+        self.wait_durable(last).await
     }
 
     /// Read a batch at the given index
     pub fn read_batch(&self, target_index: u64) -> Result<Option<Batch>, JournalError> {
-        let segments = self.segments.read();
-
-        for segment in segments.iter() {
-            let mut seg = segment.lock().unwrap();
-            let mut offset = 0u64;
-            let segment_len = seg.len();
-
-            while offset < segment_len {
-                // Read header
-                let mut header_buf = vec![0u8; EntryHeader::SIZE];
-                seg.read_at(offset, &mut header_buf)?;
-                let mut header_bytes = Bytes::from(header_buf);
-                let header = EntryHeader::decode(&mut header_bytes)?;
-
-                if header.index == target_index {
-                    // Read payload
-                    let mut payload_buf = vec![0u8; header.payload_len as usize];
-                    seg.read_at(offset + EntryHeader::SIZE as u64, &mut payload_buf)?;
-                    let payload = Bytes::from(payload_buf);
-
-                    // Verify checksum
-                    header.verify_checksum(&payload)?;
-
-                    // Decode batch
-                    let batch = Batch::decode(payload)?;
-                    return Ok(Some(batch));
-                }
-
-                offset += EntryHeader::SIZE as u64 + header.payload_len as u64;
-            }
-        }
-
-        Ok(None)
+        Ok(self.read_batches(target_index, target_index)?.pop())
     }
 
     /// Read batches in range [start, end]
     pub fn read_batches(&self, start: u64, end: u64) -> Result<Vec<Batch>, JournalError> {
         let mut batches = Vec::new();
-        let segments = self.segments.read();
-
-        for segment in segments.iter() {
-            let mut seg = segment.lock().unwrap();
-            let mut offset = 0u64;
-            let segment_len = seg.len();
-
-            while offset < segment_len {
-                // Read header
-                let mut header_buf = vec![0u8; EntryHeader::SIZE];
-                seg.read_at(offset, &mut header_buf)?;
-                let mut header_bytes = Bytes::from(header_buf);
-                let header = EntryHeader::decode(&mut header_bytes)?;
-
-                if header.index >= start && header.index <= end {
-                    // Read payload
-                    let mut payload_buf = vec![0u8; header.payload_len as usize];
-                    seg.read_at(offset + EntryHeader::SIZE as u64, &mut payload_buf)?;
-                    let payload = Bytes::from(payload_buf);
-
-                    // Verify checksum
-                    header.verify_checksum(&payload)?;
-
-                    // Decode batch
-                    let batch = Batch::decode(payload)?;
-                    batches.push(batch);
-                } else if header.index > end {
-                    break;
-                }
-
-                offset += EntryHeader::SIZE as u64 + header.payload_len as u64;
-            }
+        if start > end {
+            return Ok(batches);
         }
-
+        self.replay(start, |batch| {
+            let more = batch.index < end;
+            if batch.index <= end {
+                batches.push(batch);
+            }
+            Ok(more)
+        })?;
         Ok(batches)
     }
 
-    /// Truncate journal after the given index (for recovery)
-    pub fn truncate_after(&self, index: u64) -> Result<(), JournalError> {
-        let mut segments = self.segments.write();
-        let mut current = self.current_segment.write();
-        let _next_id = self.next_segment_id.write();
-
-        // Find segment containing the index
-        let mut truncate_segment = None;
-        let mut truncate_offset = 0u64;
-
-        for segment in segments.iter() {
-            let mut seg = segment.lock().unwrap();
-            let mut offset = 0u64;
-            let segment_len = seg.len();
-
-            while offset < segment_len {
-                let mut header_buf = vec![0u8; EntryHeader::SIZE];
-                seg.read_at(offset, &mut header_buf)?;
-                let mut header_bytes = Bytes::from(header_buf);
-                let header = EntryHeader::decode(&mut header_bytes)?;
-
-                if header.index > index {
-                    truncate_segment = Some(segment.clone());
-                    truncate_offset = offset;
-                    break;
+    /// Visit every batch from `start` on, in order, until the callback returns false.
+    /// The journal is locked meanwhile, so the callback must not call back into it.
+    pub(crate) fn replay(
+        &self,
+        start: u64,
+        mut visit: impl FnMut(Batch) -> Result<bool, JournalError>,
+    ) -> Result<(), JournalError> {
+        let inner = self.shared.inner.lock();
+        // ponytail: skips whole segments but scans the one holding `start`; add record
+        // offsets if replicas start reading single entries often.
+        let first = inner.segments.partition_point(|s| s.first_index <= start).saturating_sub(1);
+        let mut more = true;
+        for segment in &inner.segments[first..] {
+            segment.for_each(|_, header, payload| {
+                if header.index >= start {
+                    // Copied, so that a kept batch does not keep the whole segment in memory.
+                    more = visit(Batch::decode(Bytes::copy_from_slice(&payload))?)?;
                 }
-
-                offset += EntryHeader::SIZE as u64 + header.payload_len as u64;
-            }
-
-            if truncate_segment.is_some() {
+                Ok(more)
+            })?;
+            if !more {
                 break;
             }
         }
-
-        if let Some(seg) = truncate_segment {
-            // Truncate the file
-            seg.lock().unwrap().file.set_len(truncate_offset)?;
-            seg.lock().unwrap().size = truncate_offset;
-            seg.lock().unwrap().current_offset = truncate_offset;
-
-            // Remove subsequent segments
-            let seg_path = seg.lock().unwrap().path.clone();
-            let mut new_segments = Vec::new();
-            for s in segments.drain(..) {
-                if s.lock().unwrap().path == seg_path {
-                    new_segments.push(s);
-                    break;
-                }
-                new_segments.push(s);
-            }
-            *segments = new_segments;
-
-            // Update current segment if it was truncated
-            if let Some(ref cur) = *current {
-                if cur.lock().unwrap().path == seg_path {
-                    *current = Some(seg);
-                }
-            }
-        }
-
-        // Update index
-        *self.index.write() = index;
-        *self.commit_index.write() = index;
-
         Ok(())
     }
 
-    /// Sync all segments to disk
-    pub fn sync(&self) -> Result<(), JournalError> {
-        let segments = self.segments.read();
-        for segment in segments.iter() {
-            segment.lock().unwrap().file.sync_data()?;
+    /// Remove every entry after the given index, on disk as well as in this journal.
+    ///
+    /// A `Keyspace` built on this journal keeps the removed writes in memory, so it has to
+    /// be rebuilt with `Keyspace::new` afterwards.
+    pub fn truncate_after(&self, index: u64) -> Result<(), JournalError> {
+        let mut inner = self.shared.inner.lock();
+        if index >= inner.index {
+            return Ok(());
         }
+        if self.shared.durable.borrow().failed {
+            return Err(JournalError::Failed);
+        }
+
+        let mut cut = None;
+        for (i, segment) in inner.segments.iter().enumerate() {
+            segment.for_each(|offset, header, _| {
+                if header.index > index {
+                    cut = Some((i, offset));
+                }
+                Ok(cut.is_none())
+            })?;
+            if cut.is_some() {
+                break;
+            }
+        }
+        self.shared.durable.send_modify(|d| {
+            d.epoch = next_epoch();
+            d.index = d.index.min(index);
+        });
+        if let Some((keep, offset)) = cut {
+            // A background fsync may be about to report a failure; wait for it.
+            let mark = self.shared.sync_lock.lock();
+            if self.shared.durable.borrow().failed {
+                return Err(JournalError::Failed);
+            }
+            if let Err(e) = inner.segments[keep]
+                .file
+                // The marker must never be ahead of the data: kept entries may not be synced yet.
+                .sync_data()
+                .and_then(|_| mark.write(index))
+                .and_then(|_| mark.0.sync_all())
+                .map_err(JournalError::from)
+                .and_then(|_| self.remove_from(&mut inner, keep, offset))
+            {
+                // Files and memory may disagree now; only a restart can tell.
+                self.shared.fail();
+                return Err(e);
+            }
+        }
+        inner.index = index;
+        // Everything kept was synced by the truncation, and the flusher ignores older epochs.
+        self.shared.durable.send_modify(|d| d.index = index);
         Ok(())
+    }
+
+    fn remove_from(&self, inner: &mut Inner, keep: usize, offset: u64) -> Result<(), JournalError> {
+        // Newest first: a crash half way still leaves a history without gaps.
+        while inner.segments.len() > keep + 1 {
+            std::fs::remove_file(&inner.segments.last().expect("segment").path)?;
+            inner.segments.pop();
+            sync_dir(&self.shared.config.directory)?;
+        }
+        inner.segments[keep].truncate(offset)
+    }
+
+    /// Sync the journal to disk now
+    pub fn sync(&self) -> Result<(), JournalError> {
+        let inner = self.shared.inner.lock();
+        let epoch = self.shared.durable.borrow().epoch;
+        self.shared.sync_file(&inner.segments.last().expect("journal always has a segment").file, inner.index, epoch)
     }
 
     /// Get journal stats
     pub fn stats(&self) -> JournalStats {
-        let segments = self.segments.read();
-        let total_size: u64 = segments.iter().map(|s| s.lock().unwrap().len()).sum();
-        let segment_count = segments.len();
-
+        let inner = self.shared.inner.lock();
         JournalStats {
-            segment_count,
-            total_size_bytes: total_size,
-            current_term: *self.term.read(),
-            current_index: *self.index.read(),
-            commit_index: *self.commit_index.read(),
+            segment_count: inner.segments.len(),
+            total_size_bytes: inner.segments.iter().map(|s| s.len).sum(),
+            current_term: inner.term,
+            current_index: inner.index,
+            commit_index: self.shared.durable.borrow().index,
         }
     }
 
     /// Close the journal
     pub fn close(&self) -> Result<(), JournalError> {
-        self.sync()?;
-        Ok(())
+        self.sync()
     }
 }
 
@@ -916,7 +1071,7 @@ pub struct JournalStats {
     pub commit_index: u64,
 }
 
-fn current_timestamp_ms() -> u64 {
+pub(crate) fn current_timestamp_ms() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -927,7 +1082,6 @@ fn current_timestamp_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::value::{RedisValue, ValueType};
     use tempfile::TempDir;
 
     #[tokio::test]
@@ -960,8 +1114,7 @@ mod tests {
         ));
 
         // Append batch
-        let offset = journal.append_batch(batch).await.unwrap();
-        assert!(true); // offset may be 0 for first batch
+        assert_eq!(journal.append_batch(batch).await.unwrap(), 1);
 
         // Read batch back
         let read_batch = journal.read_batch(1).unwrap().unwrap();
@@ -1038,6 +1191,89 @@ mod tests {
         let batches = journal.read_batches(1, 5).unwrap();
         assert_eq!(batches.len(), 3);
         assert_eq!(journal.index(), 3);
+    }
+
+    #[tokio::test]
+    async fn failed_fsync_never_turns_into_success() {
+        let dir = TempDir::new().unwrap();
+        let journal = Journal::new(JournalConfig { directory: dir.path().to_path_buf(), ..Default::default() }).unwrap();
+        journal.append_batch(Batch::new(0, 0)).await.unwrap();
+        let pending = journal.append(Batch::new(0, 0)).unwrap();
+        journal.shared.fail();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(journal.sync().is_err());
+        assert!(journal.append(Batch::new(0, 0)).is_err());
+        assert_eq!(journal.commit_index(), 1);
+        assert!(journal.barrier().await.is_err(), "reads are fenced as well");
+        assert!(matches!(journal.wait_durable(pending).await, Err(JournalError::Failed)));
+    }
+
+    #[tokio::test]
+    async fn lower_term_is_ignored_so_the_journal_reopens() {
+        let dir = TempDir::new().unwrap();
+        let config = JournalConfig { directory: dir.path().to_path_buf(), ..Default::default() };
+        let journal = Journal::new(config.clone()).unwrap();
+        journal.set_term(2);
+        journal.append_batch(Batch::new(0, 0)).await.unwrap();
+        journal.set_term(1);
+        journal.append_batch(Batch::new(0, 0)).await.unwrap();
+        drop(journal);
+        assert_eq!(Journal::new(config).unwrap().term(), 2);
+    }
+
+    #[tokio::test]
+    async fn entries_kept_by_a_truncation_are_durable() {
+        let dir = TempDir::new().unwrap();
+        let journal = Journal::new(JournalConfig { directory: dir.path().to_path_buf(), ..Default::default() }).unwrap();
+        for _ in 0..3 {
+            let _ = journal.append(Batch::new(0, 0)).unwrap();
+        }
+        journal.truncate_after(2).unwrap();
+        // No await so far, so the flusher has not run.
+        assert_eq!(journal.commit_index(), 2);
+        journal.barrier().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn every_n_writes_never_acknowledges_n_unsynced_writes() {
+        let dir = TempDir::new().unwrap();
+        let sync_policy = SyncPolicy::EveryNWrites(3);
+        let journal = Journal::new(JournalConfig { directory: dir.path().to_path_buf(), sync_policy, ..Default::default() }).unwrap();
+        for _ in 0..20 {
+            let index = journal.append_batch(Batch::new(0, 0)).await.unwrap();
+            assert!(index - journal.commit_index() < 3);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_late_fsync_cannot_touch_a_closed_journal() {
+        let dir = TempDir::new().unwrap();
+        let journal = Journal::new(JournalConfig { directory: dir.path().to_path_buf(), ..Default::default() }).unwrap();
+        let _ = journal.append(Batch::new(0, 0)).unwrap();
+        let shared = journal.shared.clone();
+        let file = shared.inner.lock().segments[0].file.try_clone().unwrap();
+        let epoch = shared.durable.borrow().epoch;
+        let before = std::fs::read(dir.path().join("COMMITTED")).unwrap();
+        drop(journal);
+        assert!(shared.sync_file(&file, 1, epoch).is_err());
+        assert_eq!(std::fs::read(dir.path().join("COMMITTED")).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn waiters_learn_that_their_entry_was_truncated() {
+        let dir = TempDir::new().unwrap();
+        let journal = Journal::new(JournalConfig { directory: dir.path().to_path_buf(), ..Default::default() }).unwrap();
+        let lost = journal.append(Batch::new(0, 0)).unwrap();
+        journal.truncate_after(0).unwrap();
+        assert_eq!(journal.append_batch(Batch::new(0, 0)).await.unwrap(), lost.index);
+        assert!(matches!(journal.wait_durable(lost).await, Err(JournalError::Truncated)));
+
+        // Nor does a token fit a reopened journal.
+        let old = journal.append(Batch::new(0, 0)).unwrap();
+        drop(journal);
+        let config = JournalConfig { directory: dir.path().to_path_buf(), ..Default::default() };
+        let journal = Journal::new(config).unwrap();
+        assert!(matches!(journal.wait_durable(old).await, Err(JournalError::Truncated)));
     }
 
     #[test]

@@ -82,7 +82,6 @@ impl Encoding {
 pub enum RedisValue {
     String(Bytes),
     Integer(i64),
-    Float(f64),
     List(Vec<Bytes>),
     Set(Vec<Bytes>),
     SortedSet(Vec<ScoredValue>),
@@ -169,7 +168,6 @@ impl RedisValue {
         match self {
             RedisValue::String(_) => ValueType::String,
             RedisValue::Integer(_) => ValueType::String, // Integers are stored as strings
-            RedisValue::Float(_) => ValueType::String,
             RedisValue::List(_) => ValueType::List,
             RedisValue::Set(_) => ValueType::Set,
             RedisValue::SortedSet(_) => ValueType::SortedSet,
@@ -184,7 +182,6 @@ impl RedisValue {
             RedisValue::String(s) if s.len() <= 44 => Encoding::Embstr,
             RedisValue::String(_) => Encoding::Raw,
             RedisValue::Integer(_) => Encoding::Int,
-            RedisValue::Float(_) => Encoding::Raw,
             RedisValue::List(_) => Encoding::Quicklist,
             RedisValue::Set(_) => Encoding::Hashtable,
             RedisValue::SortedSet(_) => Encoding::Skiplist,
@@ -198,7 +195,6 @@ impl RedisValue {
         match self {
             RedisValue::String(s) => s.len() + 32, // overhead
             RedisValue::Integer(_) => 8 + 32,
-            RedisValue::Float(_) => 8 + 32,
             RedisValue::List(items) => items.iter().map(|s| s.len() + 16).sum::<usize>() + 64,
             RedisValue::Set(items) => items.iter().map(|s| s.len() + 16).sum::<usize>() + 64,
             RedisValue::SortedSet(items) => items.iter().map(|s| s.member.len() + 24).sum::<usize>() + 64,
@@ -212,6 +208,29 @@ impl RedisValue {
         }
     }
 
+    /// Copy into allocations of its own, so a small value does not keep the network
+    /// buffer or journal segment it was read from alive
+    pub fn detached(&self) -> Self {
+        let own = |b: &Bytes| Bytes::copy_from_slice(b);
+        match self {
+            RedisValue::String(s) => RedisValue::String(own(s)),
+            RedisValue::List(items) => RedisValue::List(items.iter().map(own).collect()),
+            RedisValue::Set(items) => RedisValue::Set(items.iter().map(own).collect()),
+            RedisValue::SortedSet(items) => {
+                RedisValue::SortedSet(items.iter().map(|i| ScoredValue::new(i.score, own(&i.member))).collect())
+            }
+            RedisValue::Hash(items) => RedisValue::Hash(items.iter().map(|(k, v)| (own(k), own(v))).collect()),
+            RedisValue::Stream(data) => {
+                let mut data = data.clone();
+                for entry in &mut data.entries {
+                    entry.fields = entry.fields.iter().map(|(k, v)| (own(k), own(v))).collect();
+                }
+                RedisValue::Stream(data)
+            }
+            RedisValue::Integer(_) => self.clone(),
+        }
+    }
+
     /// Get length for collections
     pub fn len(&self) -> usize {
         match self {
@@ -221,7 +240,7 @@ impl RedisValue {
             RedisValue::SortedSet(items) => items.len(),
             RedisValue::Hash(items) => items.len(),
             RedisValue::Stream(data) => data.entries.len(),
-            RedisValue::Integer(_) | RedisValue::Float(_) => 1,
+            RedisValue::Integer(_) => 1,
         }
     }
 
@@ -241,11 +260,6 @@ impl RedisValue {
             }
             RedisValue::Integer(i) => {
                 let s = i.to_string();
-                buf.put_u32(s.len() as u32);
-                buf.put_slice(s.as_bytes());
-            }
-            RedisValue::Float(f) => {
-                let s = f.to_string();
                 buf.put_u32(s.len() as u32);
                 buf.put_slice(s.as_bytes());
             }
@@ -281,6 +295,10 @@ impl RedisValue {
                 }
             }
             RedisValue::Stream(data) => {
+                // Refuse what a restart would lose; needed once stream commands exist (F013).
+                if !data.consumer_groups.is_empty() || data.max_deleted_entry_id.is_some() {
+                    return Err(ValueError::UnsupportedType("stream with consumer groups or deletions"));
+                }
                 buf.put_u32(data.entries.len() as u32);
                 for entry in &data.entries {
                     buf.put_u64(entry.id.ms);
@@ -293,7 +311,6 @@ impl RedisValue {
                         buf.put_slice(v);
                     }
                 }
-                // Note: Consumer groups not serialized for simplicity
             }
         }
 
@@ -306,7 +323,7 @@ impl RedisValue {
             return Err(ValueError::EmptyBuffer);
         }
 
-        let value_type = ValueType::from(buf.get_u8() as u8);
+        let value_type = ValueType::from_byte(buf.get_u8()).ok_or(ValueError::InvalidEncoding)?;
 
         match value_type {
             ValueType::String => {
@@ -318,13 +335,10 @@ impl RedisValue {
                     return Err(ValueError::TruncatedData);
                 }
                 let data = buf.copy_to_bytes(len);
-                // Try to parse as integer first
-                if let Ok(s) = std::str::from_utf8(&data) {
-                    if let Ok(i) = s.parse::<i64>() {
+                // Only text that prints back identically may become an integer.
+                if let Some(i) = std::str::from_utf8(&data).ok().and_then(|s| s.parse::<i64>().ok()) {
+                    if i.to_string().as_bytes() == &data[..] {
                         return Ok(RedisValue::Integer(i));
-                    }
-                    if let Ok(f) = s.parse::<f64>() {
-                        return Ok(RedisValue::Float(f));
                     }
                 }
                 Ok(RedisValue::String(data))
@@ -466,7 +480,6 @@ impl RedisValue {
         match self {
             RedisValue::String(s) => String::from_utf8_lossy(s).to_string(),
             RedisValue::Integer(i) => i.to_string(),
-            RedisValue::Float(f) => f.to_string(),
             RedisValue::List(items) => format!("[{}]", items.iter()
                 .map(|s| String::from_utf8_lossy(s).to_string())
                 .collect::<Vec<_>>()
@@ -502,16 +515,17 @@ pub enum ValueError {
 }
 
 impl ValueType {
-    fn from(byte: u8) -> Self {
-        match byte {
+    fn from_byte(byte: u8) -> Option<Self> {
+        Some(match byte {
             0 => ValueType::String,
             1 => ValueType::List,
             2 => ValueType::Set,
             3 => ValueType::SortedSet,
             4 => ValueType::Hash,
             5 => ValueType::Stream,
-            _ => ValueType::String, // Default
-        }
+            6 => ValueType::Module,
+            _ => return None,
+        })
     }
 }
 

@@ -2,6 +2,7 @@
 name = "redis-storage"
 version = { workspace = true }
 edition = { workspace = true }
+rust-version = { workspace = true }
 license = { workspace = true }
 authors = { workspace = true }
 repository = { workspace = true }
@@ -15,7 +16,8 @@ tracing = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 parking_lot = { workspace = true }
-dashmap = { workspace = true }
+indexmap = "2"
+rand = { workspace = true }
 crossbeam = { workspace = true }
 smallvec = { workspace = true }
 arc-swap = { workspace = true }

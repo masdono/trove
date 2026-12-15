@@ -232,11 +232,10 @@ pub struct Silence {
 /// PostgreSQL schema DDL
 pub const SCHEMA_DDL: &str = r#"
 -- Enable UUID extension
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
 -- Clusters table
 CREATE TABLE IF NOT EXISTS clusters (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name VARCHAR(255) NOT NULL UNIQUE,
     desired_revision BIGINT NOT NULL DEFAULT 0,
     latest_observed_term BIGINT NOT NULL DEFAULT 0,
@@ -264,7 +263,7 @@ CREATE INDEX IF NOT EXISTS idx_config_revisions_cluster_created
 
 -- Nodes/observations table
 CREATE TABLE IF NOT EXISTS nodes (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     cluster_id UUID NOT NULL REFERENCES clusters(id) ON DELETE CASCADE,
     certificate_fingerprint VARCHAR(64) NOT NULL,
     endpoints JSONB NOT NULL,
@@ -286,7 +285,7 @@ CREATE INDEX IF NOT EXISTS idx_nodes_cluster_last_seen
 
 -- Operations table
 CREATE TABLE IF NOT EXISTS operations (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     cluster_id UUID NOT NULL REFERENCES clusters(id) ON DELETE CASCADE,
     job_id UUID NOT NULL,
     idempotency_key VARCHAR(255) NOT NULL,
@@ -307,7 +306,7 @@ CREATE INDEX IF NOT EXISTS idx_operations_cluster_status
 
 -- Audit events table
 CREATE TABLE IF NOT EXISTS audit_events (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     event_id VARCHAR(255) NOT NULL UNIQUE,
     actor VARCHAR(255) NOT NULL,
     action VARCHAR(100) NOT NULL,
@@ -327,7 +326,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_events_actor_resource
 
 -- Users table
 CREATE TABLE IF NOT EXISTS users (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     email VARCHAR(255) NOT NULL UNIQUE,
     name VARCHAR(255) NOT NULL,
     password_hash VARCHAR(255),
@@ -346,7 +345,7 @@ CREATE INDEX IF NOT EXISTS idx_users_status ON users(status);
 
 -- Sessions table
 CREATE TABLE IF NOT EXISTS sessions (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     token_hash VARCHAR(64) NOT NULL,
     ip VARCHAR(45) NOT NULL,
@@ -362,7 +361,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
 
 -- Service accounts table
 CREATE TABLE IF NOT EXISTS service_accounts (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name VARCHAR(255) NOT NULL,
     owner VARCHAR(255) NOT NULL,
     scopes TEXT[] NOT NULL DEFAULT '{}',
@@ -375,7 +374,7 @@ CREATE INDEX IF NOT EXISTS idx_service_accounts_owner ON service_accounts(owner)
 
 -- Service account tokens
 CREATE TABLE IF NOT EXISTS service_account_tokens (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     account_id UUID NOT NULL REFERENCES service_accounts(id) ON DELETE CASCADE,
     token_hash VARCHAR(64) NOT NULL,
     name VARCHAR(255) NOT NULL,
@@ -389,7 +388,7 @@ CREATE INDEX IF NOT EXISTS idx_service_account_tokens_hash ON service_account_to
 
 -- Alert rules table
 CREATE TABLE IF NOT EXISTS alert_rules (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     cluster_id UUID NOT NULL REFERENCES clusters(id) ON DELETE CASCADE,
     name VARCHAR(255) NOT NULL,
     metric VARCHAR(255) NOT NULL,
@@ -409,7 +408,7 @@ CREATE INDEX IF NOT EXISTS idx_alert_rules_cluster ON alert_rules(cluster_id);
 
 -- Alerts table
 CREATE TABLE IF NOT EXISTS alerts (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     rule_id UUID NOT NULL REFERENCES alert_rules(id) ON DELETE CASCADE,
     cluster_id UUID NOT NULL REFERENCES clusters(id) ON DELETE CASCADE,
     resource VARCHAR(255) NOT NULL,
@@ -429,7 +428,7 @@ CREATE INDEX IF NOT EXISTS idx_alerts_rule ON alerts(rule_id);
 
 -- Backups table
 CREATE TABLE IF NOT EXISTS backups (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     cluster_id UUID NOT NULL REFERENCES clusters(id) ON DELETE CASCADE,
     status VARCHAR(50) NOT NULL DEFAULT 'pending',
     backup_type VARCHAR(50) NOT NULL,
@@ -444,7 +443,7 @@ CREATE INDEX IF NOT EXISTS idx_backups_cluster ON backups(cluster_id);
 
 -- Notification channels table
 CREATE TABLE IF NOT EXISTS notification_channels (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     cluster_id UUID NOT NULL REFERENCES clusters(id) ON DELETE CASCADE,
     name VARCHAR(255) NOT NULL,
     channel_type VARCHAR(50) NOT NULL,
@@ -458,7 +457,7 @@ CREATE INDEX IF NOT EXISTS idx_notification_channels_cluster ON notification_cha
 
 -- Deliveries table
 CREATE TABLE IF NOT EXISTS deliveries (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     alert_id UUID NOT NULL REFERENCES alerts(id) ON DELETE CASCADE,
     channel_id UUID NOT NULL REFERENCES notification_channels(id) ON DELETE CASCADE,
     status VARCHAR(50) NOT NULL,
@@ -473,7 +472,7 @@ CREATE INDEX IF NOT EXISTS idx_deliveries_alert ON deliveries(alert_id);
 
 -- Silences table
 CREATE TABLE IF NOT EXISTS silences (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     cluster_id UUID NOT NULL REFERENCES clusters(id) ON DELETE CASCADE,
     rule_id UUID REFERENCES alert_rules(id) ON DELETE SET NULL,
     resource VARCHAR(255),

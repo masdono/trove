@@ -15,24 +15,28 @@ pub struct Migration {
 
 /// Run all pending migrations
 pub async fn run_migrations(pool: &PgPool) -> Result<()> {
+    // One transaction, and one node at a time: nodes may start together on an empty database.
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('trove_migrations'))").execute(&mut *tx).await?;
+
     // Create migrations table if not exists
     sqlx::query(
         r#"
         CREATE TABLE IF NOT EXISTS schema_migrations (
-            id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+            id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
             name VARCHAR(255) NOT NULL UNIQUE,
             applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
         "#
     )
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
 
     // Get applied migrations
     let applied: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM schema_migrations ORDER BY applied_at"
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
 
     // Define migrations
@@ -52,9 +56,8 @@ pub async fn run_migrations(pool: &PgPool) -> Result<()> {
 
         tracing::info!("Applying migration: {}", name);
         
-        // Execute migration in transaction
-        let mut tx = pool.begin().await?;
-        sqlx::query(ddl).execute(&mut *tx).await?;
+        // raw_sql: the DDL holds several statements, which a prepared query rejects
+        sqlx::raw_sql(ddl).execute(&mut *tx).await?;
         
         // Record migration
         sqlx::query(
@@ -64,10 +67,10 @@ pub async fn run_migrations(pool: &PgPool) -> Result<()> {
         .execute(&mut *tx)
         .await?;
         
-        tx.commit().await?;
-        tracing::info!("Migration '{}' applied successfully", name);
+        tracing::info!("Migration '{}' applied", name);
     }
 
+    tx.commit().await?;
     Ok(())
 }
 

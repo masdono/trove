@@ -1,5 +1,5 @@
 # Build stage
-FROM rust:1.78-alpine AS builder
+FROM rust:1.96-alpine AS builder
 
 # Install build dependencies
 RUN apk add --no-cache \
