@@ -1,10 +1,14 @@
 //! Settings, and what stops a start
 
 use std::ffi::OsString;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use trove_cli::listener::fd_limit;
 use trove_cli::{Flags, Server, Settings};
 
@@ -90,6 +94,25 @@ fn password_files() {
     assert_ne!(hash(b"pw\r"), same);
     assert_eq!(hash(long.as_bytes()), hash(format!("{long}\r\n").as_bytes()));
     hash(b"\0\xff");
+}
+
+/// `<(...)` of a shell is a pipe: its content can be read only once.
+#[tokio::test(flavor = "multi_thread")]
+async fn password_from_a_pipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut writer = Command::new("echo").arg("pw").stdout(Stdio::piped()).spawn().unwrap();
+    let pipe = format!("/proc/self/fd/{}", writer.stdout.as_ref().unwrap().as_raw_fd());
+    let mut settings = load(dir.path(), &format!("[server]\nbind_address = '127.0.0.1:0'\n[security]\npassword_file = '{pipe}'")).unwrap();
+    writer.wait().unwrap();
+    settings.data_directory = dir.path().join("data");
+    let server = Server::start(settings).unwrap();
+    let mut client = TcpStream::connect(("127.0.0.1", server.port)).await.unwrap();
+    client.write_all(b"GET a\r\nAUTH pw\r\nQUIT\r\n").await.unwrap();
+    let mut replies = String::new();
+    tokio::time::timeout(Duration::from_secs(10), client.read_to_string(&mut replies)).await.unwrap().unwrap();
+    assert_eq!(replies, "-NOAUTH Authentication required.\r\n+OK\r\n+OK\r\n");
+    server.stop();
+    assert_eq!(server.wait().await, 0);
 }
 
 #[test]

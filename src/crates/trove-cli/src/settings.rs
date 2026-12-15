@@ -8,6 +8,7 @@ use std::fs::File;
 use std::io::Read;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::time::Duration;
 use tracing::Level;
 
@@ -42,6 +43,9 @@ pub struct Settings {
     pub bind_address: SocketAddr,
     pub data_directory: PathBuf,
     pub password_file: Option<PathBuf>,
+    /// Hash of the password once the file was read: it may be a pipe, which can be read only once.
+    /// `password_file` must not change after that.
+    pub password_hash: OnceLock<[u8; 32]>,
     pub allow_unauthenticated: bool,
     /// 0: no limit
     pub max_memory: usize,
@@ -61,6 +65,7 @@ impl Default for Settings {
             bind_address: SocketAddr::from(([127, 0, 0, 1], 6379)),
             data_directory: "/var/lib/trove".into(),
             password_file: None,
+            password_hash: OnceLock::new(),
             allow_unauthenticated: false,
             max_memory: 0,
             max_clients: 10_000,
@@ -162,6 +167,9 @@ impl Settings {
             );
             return Ok(None);
         };
+        if let Some(hash) = self.password_hash.get() {
+            return Ok(Some(*hash));
+        }
         let read = || {
             let mut password = Vec::new();
             // Enough to see that it is too long, with a line end behind it
@@ -174,7 +182,7 @@ impl Settings {
             }
             ensure!(!password.is_empty(), "is empty");
             ensure!(password.len() <= MAX_PASSWORD, "is longer than 16 KiB");
-            Ok(Some(Sha256::digest(&password).into()))
+            Ok(Some(*self.password_hash.get_or_init(|| Sha256::digest(&password).into())))
         };
         read().with_context(|| format!("password file {}", path.display()))
     }

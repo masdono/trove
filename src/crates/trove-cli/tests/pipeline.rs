@@ -1,103 +1,13 @@
 //! Connections: pipelines, limits while sending, and the end of a connection
 
-use std::future::Future;
+mod common;
+
+use common::*;
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, DuplexStream};
-use tokio::net::{TcpSocket, TcpStream};
-use tokio::time::{sleep, timeout, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::time::{sleep, Instant};
 use trove_cli::connection::Group;
-use trove_cli::{Server, Settings};
 use trove_storage::journal::{Batch, Journal, JournalConfig};
-
-async fn within<T>(seconds: u64, what: &str, future: impl Future<Output = T>) -> T {
-    timeout(Duration::from_secs(seconds), future).await.unwrap_or_else(|_| panic!("too slow: {what}"))
-}
-
-struct TestServer {
-    server: Server,
-    _dir: tempfile::TempDir,
-}
-
-impl TestServer {
-    fn start(change: impl FnOnce(&mut Settings, &std::path::Path)) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let mut settings =
-            Settings { bind_address: "127.0.0.1:0".parse().unwrap(), data_directory: dir.path().join("data"), ..Default::default() };
-        change(&mut settings, dir.path());
-        Self { server: Server::start(settings).unwrap(), _dir: dir }
-    }
-
-    fn with_password() -> Self {
-        Self::start(|settings, dir| {
-            std::fs::write(dir.join("secret"), "pw\n").unwrap();
-            settings.password_file = Some(dir.join("secret"));
-        })
-    }
-
-    async fn connect(&self) -> TcpStream {
-        TcpStream::connect(("127.0.0.1", self.server.port)).await.unwrap()
-    }
-
-    /// With small buffers on the side of the client
-    async fn connect_small(&self) -> TcpStream {
-        let socket = TcpSocket::new_v4().unwrap();
-        socket.set_recv_buffer_size(16 * 1024).unwrap();
-        socket.set_send_buffer_size(16 * 1024).unwrap();
-        socket.connect(([127, 0, 0, 1], self.server.port).into()).await.unwrap()
-    }
-
-    /// A connection whose first read returns all of `pipeline` for certain
-    fn serve(&self, pipeline: &[u8]) -> (DuplexStream, tokio::task::JoinHandle<()>) {
-        let (client, theirs) = tokio::io::duplex(1 << 20);
-        let (reader, writer) = tokio::io::split(theirs);
-        let input = std::io::Cursor::new(pipeline.to_vec()).chain(reader);
-        (client, tokio::spawn(self.server.serve(tokio::io::join(input, writer))))
-    }
-
-    async fn stop(self) {
-        self.server.stop();
-        assert_eq!(within(9, "stop", self.server.wait()).await, 0);
-    }
-}
-
-async fn info(client: &mut TcpStream, section: &str) -> String {
-    client.write_all(format!("INFO {section}\r\n").as_bytes()).await.unwrap();
-    let mut reply = Vec::new();
-    within(5, "INFO", async {
-        while !reply.ends_with(b"\r\n\r\n") {
-            reply.push(client.read_u8().await.unwrap());
-        }
-    })
-    .await;
-    String::from_utf8(reply).unwrap()
-}
-
-/// Waits until the server has this many clients, with the one that asks.
-async fn clients(asking: &mut TcpStream, count: usize) {
-    within(5, "the number of clients", async {
-        while !info(asking, "clients").await.contains(&format!("connected_clients:{count}\r\n")) {
-            sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await;
-}
-
-async fn expect(stream: &mut (impl AsyncRead + Unpin), expected: &[u8]) {
-    let mut got = vec![0; expected.len()];
-    within(10, "a reply", stream.read_exact(&mut got)).await.unwrap();
-    assert!(got == expected, "{:?}", String::from_utf8_lossy(&got[..got.len().min(200)]));
-}
-
-/// Nothing more arrives, and the connection was closed without a reset.
-async fn expect_end(stream: &mut (impl AsyncRead + Unpin)) {
-    let mut rest = Vec::new();
-    within(10, "the end", stream.read_to_end(&mut rest)).await.unwrap();
-    assert_eq!(String::from_utf8_lossy(&rest), "");
-}
-
-fn set(key: &str, len: usize) -> Vec<u8> {
-    [format!("*3\r\n$3\r\nSET\r\n${}\r\n{key}\r\n${len}\r\n", key.len()).into_bytes(), vec![b'v'; len], b"\r\n".to_vec()].concat()
-}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn replies_in_order_and_quit() {
@@ -122,6 +32,18 @@ async fn nothing_runs_after_a_protocol_error() {
     expect_end(&mut client).await;
     drop(client);
     within(5, "the connection ends", connection).await.unwrap();
+    let mut client = server.connect().await;
+    client.write_all(b"GET a\r\n").await.unwrap();
+    expect(&mut client, b"$1\r\n1\r\n").await;
+    server.stop().await;
+}
+
+/// A web page that talks to the port gets nothing, and only what came before its request was run.
+#[tokio::test(flavor = "multi_thread")]
+async fn http_request_drops_the_connection() {
+    let server = TestServer::start(|_, _| {});
+    let (mut client, _) = server.serve(b"SET a 1\r\nPOST / HTTP/1.1\r\nSET a 2\r\n");
+    expect_end(&mut client).await;
     let mut client = server.connect().await;
     client.write_all(b"GET a\r\n").await.unwrap();
     expect(&mut client, b"$1\r\n1\r\n").await;
@@ -242,6 +164,25 @@ async fn too_many_clients() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn too_many_clients_for_the_open_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut command = tokio::process::Command::new("/bin/sh");
+    // Room for 9 clients next to the reserve of 200 and one journal segment
+    command.args(["-c", "ulimit -n 210 && exec \"$0\" \"$@\"", env!("CARGO_BIN_EXE_trove-server")]);
+    let program = Program::run(command, dir.path()).await;
+    let mut accepted = Vec::new();
+    for _ in 0..9 {
+        let mut client = program.connect().await;
+        client.write_all(b"PING\r\n").await.unwrap();
+        expect(&mut client, b"+PONG\r\n").await;
+        accepted.push(client);
+    }
+    let mut refused = program.connect().await;
+    expect(&mut refused, b"-ERR max number of clients reached\r\n").await;
+    expect_end(&mut refused).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn shutdown_command() {
     let server = TestServer::start(|_, _| {});
     let mut client = server.connect().await;
@@ -249,9 +190,9 @@ async fn shutdown_command() {
     expect(&mut client, b"+OK\r\n").await;
     expect_end(&mut client).await;
     drop(client);
-    let TestServer { server, _dir: dir } = server;
+    let TestServer { server, dir, .. } = server;
     assert_eq!(within(9, "stop", server.wait()).await, 0);
-    let again = TestServer::start(|settings, _| settings.data_directory = dir.path().join("data"));
+    let again = TestServer::start_in(dir, |_, _| {});
     let mut client = again.connect().await;
     client.write_all(b"GET a\r\n").await.unwrap();
     expect(&mut client, b"$1\r\n1\r\n").await;
@@ -281,59 +222,28 @@ async fn a_group_waits_for_its_highest_entry() {
 #[cfg(feature = "faults")]
 #[tokio::test(flavor = "multi_thread")]
 async fn sigterm_while_a_rotation_hangs() {
-    use std::process::Stdio;
-    use tokio::io::{AsyncBufReadExt, BufReader};
-    use tokio::process::Command;
-
-    for fault in ["create=hold", "sync=hold"] {
+    for line in ["create=hold", "sync=hold"] {
         let dir = tempfile::tempdir().unwrap();
-        let journal = dir.path().join("journal");
-        std::fs::create_dir(&journal).unwrap();
-        std::fs::write(journal.join("FAULTS"), "segment=4096").unwrap();
-        let mut program = Command::new(env!("CARGO_BIN_EXE_trove-server"))
-            .args(["--bind", "127.0.0.1:0", "--data-dir", dir.path().to_str().unwrap()])
-            .env_clear()
-            .env("TOKIO_WORKER_THREADS", "2")
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let mut log = BufReader::new(program.stderr.take().unwrap()).lines();
-        let ready = within(10, "the start", async {
-            loop {
-                let line = log.next_line().await.unwrap().expect("the program ended");
-                if let Some((_, address)) = line.split_once("ready on ") {
-                    return address.to_string();
-                }
-            }
-        })
-        .await;
-
-        let mut client = TcpStream::connect(&ready).await.unwrap();
+        fault(dir.path(), "segment=4096");
+        let mut program = Program::start(dir.path()).await;
+        let mut client = program.connect().await;
         client.write_all(b"SET a 1\r\n").await.unwrap();
         expect(&mut client, b"+OK\r\n").await;
-        std::fs::write(journal.join("FAULTS.new"), fault).unwrap();
-        std::fs::rename(journal.join("FAULTS.new"), journal.join("FAULTS")).unwrap();
+        fault(dir.path(), line);
         client.write_all(&set("b", 4096)).await.unwrap();
-        within(10, "the fault is hit", async {
-            while !std::fs::read_to_string(journal.join("FAULTS.hit")).is_ok_and(|hits| hits.contains(fault)) {
-                sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await;
+        wait_for_hit(dir.path(), line).await;
         let mut blocked = Vec::new();
         for _ in 0..8 {
-            let mut client = TcpStream::connect(&ready).await.unwrap();
+            let mut client = program.connect().await;
             client.write_all(b"PING\r\n").await.unwrap();
             blocked.push(client);
         }
         sleep(Duration::from_millis(300)).await;
 
-        let pid = program.id().unwrap().to_string();
         let sent = Instant::now();
-        assert!(Command::new("kill").args(["-TERM", &pid]).status().await.unwrap().success());
-        let code = within(15, "the end of the program", program.wait()).await.unwrap().code();
+        program.signal("TERM").await;
+        let code = program.exit_code().await;
         assert!(sent.elapsed() > Duration::from_secs(9), "ended after {:?}", sent.elapsed());
-        assert_eq!(code, Some(1), "{fault}");
+        assert_eq!(code, Some(1), "{line}");
     }
 }

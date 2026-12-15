@@ -1,6 +1,7 @@
 //! One connection: run the requests that have arrived, wait once for the journal, send the replies
 
 use bytes::{Buf, BufMut, BytesMut};
+use std::collections::VecDeque;
 use std::io::{ErrorKind, Result};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -47,7 +48,11 @@ struct Connection<'a, S> {
     session: Session,
     reader: ReadHalf<S>,
     writer: WriteHalf<S>,
+    /// What the parser works on
     input: BytesMut,
+    /// What comes after `input`, read while replies were sent. In chunks, all but the last one full,
+    /// because one buffer that doubles would take several times the allowance.
+    later: VecDeque<BytesMut>,
     /// The client sends nothing more
     ended: bool,
     parser: RequestParser,
@@ -56,7 +61,8 @@ struct Connection<'a, S> {
 pub async fn serve<S: AsyncRead + AsyncWrite>(stream: S, shared: &Shared, session: Session) {
     let (reader, writer) = tokio::io::split(stream);
     let parser = RequestParser::new();
-    let mut connection = Connection { shared, session, reader, writer, input: BytesMut::new(), ended: false, parser };
+    let (input, later) = Default::default();
+    let mut connection = Connection { shared, session, reader, writer, input, later, ended: false, parser };
     // An error means that the client is gone or too slow, or that its replies must not be sent.
     if connection.run().await.is_ok() {
         connection.linger().await;
@@ -68,10 +74,11 @@ impl<S: AsyncRead + AsyncWrite> Connection<'_, S> {
         loop {
             let mut group = Group::default();
             let close = self.execute(&mut group)?;
-            if self.input.len() <= 2 * CHUNK {
-                // The buffer may have grown to the size of the largest pipeline. While the connection
-                // waits for input, what is left is at most an unfinished line of 64 KiB.
+            if self.later.is_empty() {
+                // Both may have grown with the last pipeline. While the connection waits for input,
+                // what is left is at most an unfinished line of 64 KiB.
                 self.input = BytesMut::from(&self.input[..]);
+                self.later = VecDeque::new();
             }
             if !group.replies.is_empty() {
                 if let Some(entry) = group.wait {
@@ -87,7 +94,7 @@ impl<S: AsyncRead + AsyncWrite> Connection<'_, S> {
                 }
                 tokio::select! {
                     _ = self.shared.stopped() => return Ok(()),
-                    read = read(&mut self.reader, &mut self.input) => self.ended = read? == 0,
+                    read = read(&mut self.reader, &mut self.input, CHUNK) => self.ended = read? == 0,
                 }
             }
             if close {
@@ -103,7 +110,13 @@ impl<S: AsyncRead + AsyncWrite> Connection<'_, S> {
             let limits = Limits { logged_in: self.session.logged_in(), max_request: self.shared.max_request };
             let args = match self.parser.next(&mut self.input, &limits) {
                 Ok(Some(args)) => args,
-                Ok(None) => return Ok(false),
+                Ok(None) => match self.later.pop_front() {
+                    Some(chunk) => {
+                        self.input.extend_from_slice(&chunk);
+                        continue;
+                    }
+                    None => return Ok(false),
+                },
                 Err(error) => {
                     // Errors look the same in both versions.
                     group.reply(Reply::Error([b"ERR ", &error.0[..]].concat().into()), RespVersion::V2);
@@ -146,7 +159,8 @@ impl<S: AsyncRead + AsyncWrite> Connection<'_, S> {
                     return Ok(());
                 }
             }
-            let may_read = !self.ended && self.input.len() + self.parser.held() < allowed;
+            let later = self.later.back().map_or(0, |last| (self.later.len() - 1) * CHUNK + last.len());
+            let may_read = !self.ended && self.input.len() + later + self.parser.held() < allowed;
             tokio::select! {
                 biased;
                 written = self.writer.write(&out) => match written? {
@@ -157,7 +171,7 @@ impl<S: AsyncRead + AsyncWrite> Connection<'_, S> {
                     }
                 },
                 _ = sleep_until(deadline) => return Err(ErrorKind::TimedOut.into()),
-                read = read(&mut self.reader, &mut self.input), if may_read => self.ended = read? == 0,
+                read = read_later(&mut self.reader, &mut self.later), if may_read => self.ended = read? == 0,
             }
         }
     }
@@ -166,10 +180,11 @@ impl<S: AsyncRead + AsyncWrite> Connection<'_, S> {
     /// lost. So only the sending side is closed first, and input is thrown away for a moment.
     async fn linger(&mut self) {
         let drained = async {
+            self.later.clear();
             self.writer.shutdown().await?;
             while !self.ended {
                 self.input = BytesMut::new();
-                self.ended = read(&mut self.reader, &mut self.input).await? == 0;
+                self.ended = read(&mut self.reader, &mut self.input, CHUNK).await? == 0;
             }
             Result::Ok(())
         };
@@ -177,8 +192,17 @@ impl<S: AsyncRead + AsyncWrite> Connection<'_, S> {
     }
 }
 
-/// Reads up to one chunk; 0 = the client sends nothing more
-async fn read<S: AsyncRead>(reader: &mut ReadHalf<S>, input: &mut BytesMut) -> Result<usize> {
-    input.reserve(CHUNK);
-    reader.read_buf(&mut input.limit(CHUNK)).await
+/// Reads up to `max` bytes; 0 = the client sends nothing more
+async fn read<S: AsyncRead>(reader: &mut ReadHalf<S>, input: &mut BytesMut, max: usize) -> Result<usize> {
+    input.reserve(max);
+    reader.read_buf(&mut input.limit(max)).await
+}
+
+async fn read_later<S: AsyncRead>(reader: &mut ReadHalf<S>, later: &mut VecDeque<BytesMut>) -> Result<usize> {
+    if later.back().is_none_or(|last| last.len() == CHUNK) {
+        later.push_back(BytesMut::with_capacity(CHUNK));
+    }
+    let last = later.back_mut().expect("just added");
+    let room = CHUNK - last.len();
+    read(reader, last, room).await
 }

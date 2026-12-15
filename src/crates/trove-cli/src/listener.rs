@@ -150,6 +150,11 @@ impl Server {
         self.shared.waiting.load(Ordering::SeqCst)
     }
 
+    /// Whether the journal failed, so that commands are refused until the next start
+    pub fn has_failed(&self) -> bool {
+        self.shared.engine.journal().has_failed()
+    }
+
     /// Runs a connection over any stream until it ends
     pub fn serve<S>(&self, stream: S) -> impl Future<Output = ()> + Send + 'static
     where
