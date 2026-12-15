@@ -3061,7 +3061,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "redis-api"
+name = "trove-api"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -3073,10 +3073,10 @@ dependencies = [
  "metrics",
  "metrics-exporter-prometheus",
  "prometheus",
- "redis-consensus",
- "redis-control",
- "redis-core",
- "redis-scripting",
+ "trove-consensus",
+ "trove-control",
+ "trove-core",
+ "trove-scripting",
  "serde",
  "serde_json",
  "thiserror 1.0.69",
@@ -3088,23 +3088,23 @@ dependencies = [
 ]
 
 [[package]]
-name = "redis-cli"
+name = "trove-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
  "config",
- "redis-api",
- "redis-control",
- "redis-core",
- "redis-protocol",
+ "trove-api",
+ "trove-control",
+ "trove-core",
+ "trove-protocol",
  "tokio",
  "tracing",
  "tracing-subscriber",
 ]
 
 [[package]]
-name = "redis-consensus"
+name = "trove-consensus"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -3115,8 +3115,8 @@ dependencies = [
  "protobuf",
  "raft",
  "rand 0.8.8",
- "redis-protocol",
- "redis-storage",
+ "trove-protocol",
+ "trove-storage",
  "serde",
  "thiserror 1.0.69",
  "tokio",
@@ -3125,7 +3125,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "redis-control"
+name = "trove-control"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -3133,9 +3133,9 @@ dependencies = [
  "config",
  "dashmap",
  "parking_lot",
- "redis-consensus",
- "redis-protocol",
- "redis-storage",
+ "trove-consensus",
+ "trove-protocol",
+ "trove-storage",
  "secrecy",
  "serde",
  "serde_json",
@@ -3147,7 +3147,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "redis-core"
+name = "trove-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -3157,10 +3157,10 @@ dependencies = [
  "crossbeam",
  "dashmap",
  "parking_lot",
- "redis-consensus",
- "redis-protocol",
- "redis-scripting",
- "redis-storage",
+ "trove-consensus",
+ "trove-protocol",
+ "trove-scripting",
+ "trove-storage",
  "serde",
  "serde_json",
  "smallvec",
@@ -3171,7 +3171,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "redis-protocol"
+name = "trove-protocol"
 version = "0.1.0"
 dependencies = [
  "bytes",
@@ -3184,7 +3184,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "redis-scripting"
+name = "trove-scripting"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -3194,8 +3194,8 @@ dependencies = [
  "log",
  "mlua",
  "parking_lot",
- "redis-protocol",
- "redis-storage",
+ "trove-protocol",
+ "trove-storage",
  "serde",
  "serde_json",
  "sha1",
@@ -3206,7 +3206,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "redis-storage"
+name = "trove-storage"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -3219,7 +3219,7 @@ dependencies = [
  "indexmap 2.15.0",
  "parking_lot",
  "rand 0.8.8",
- "redis-protocol",
+ "trove-protocol",
  "serde",
  "serde_json",
  "smallvec",
@@ -3231,17 +3231,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "redis-test"
+name = "trove-test"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "proptest",
- "redis-consensus",
- "redis-control",
- "redis-core",
- "redis-protocol",
- "redis-scripting",
- "redis-storage",
+ "trove-consensus",
+ "trove-control",
+ "trove-core",
+ "trove-protocol",
+ "trove-scripting",
+ "trove-storage",
  "rstest",
  "serde",
  "serial_test",

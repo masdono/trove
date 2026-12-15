@@ -1,0 +1,16 @@
+[package]
+name = "trove-protocol"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+authors = { workspace = true }
+repository = { workspace = true }
+
+[dependencies]
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+bytes = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+crc32fast = { workspace = true }
+smallvec = { workspace = true }

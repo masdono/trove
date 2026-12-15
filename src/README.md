@@ -5,14 +5,14 @@ A Redis-compatible in-memory database with an embedded Svelte management console
 ## Architecture
 
 ### Rust Crates
-- **redis-protocol** - RESP2/RESP3 protocol codec
-- **redis-storage** - Storage engine (journal, keyspace, expiry, eviction, snapshots)
-- **redis-consensus** - Raft-based consensus (replication, membership, promotion, fencing)
-- **redis-control** - Control plane with PostgreSQL authority
-- **redis-scripting** - Lua 5.1-compatible scripting engine
-- **redis-api** - HTTP management API (Axum)
-- **redis-cli** - CLI entry point and server
-- **redis-test** - Test utilities
+- **trove-protocol** - RESP2/RESP3 protocol codec
+- **trove-storage** - Storage engine (journal, keyspace, expiry, eviction, snapshots)
+- **trove-consensus** - Raft-based consensus (replication, membership, promotion, fencing)
+- **trove-control** - Control plane with PostgreSQL authority
+- **trove-scripting** - Lua 5.1-compatible scripting engine
+- **trove-api** - HTTP management API (Axum)
+- **trove-cli** - CLI entry point and server
+- **trove-test** - Test utilities
 
 ### Svelte Console
 - **console** - Embedded management console (Svelte 5, TypeScript, Tailwind CSS)
@@ -66,7 +66,7 @@ A Redis-compatible in-memory database with an embedded Svelte management console
 docker-compose -f docker/docker-compose.yml up -d postgres
 
 # Build and run server
-cd crates/redis-cli
+cd crates/trove-cli
 cargo run -- start
 
 # In another terminal, start console dev server
@@ -96,7 +96,7 @@ enable_console = true
 
 [database]
 provider = "postgresql"
-connection_string = "postgresql://redis:redis@localhost/trove"
+connection_string = "postgresql://trove:trove@localhost/trove"
 
 [cluster]
 name = "trove"

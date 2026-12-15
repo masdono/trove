@@ -1,0 +1,25 @@
+[package]
+name = "trove-control"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+authors = { workspace = true }
+repository = { workspace = true }
+
+[dependencies]
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+parking_lot = { workspace = true }
+dashmap = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+sqlx = { workspace = true }
+config = { workspace = true }
+secrecy = { workspace = true }
+trove-protocol = { path = "../trove-protocol" }
+trove-storage = { path = "../trove-storage" }
+trove-consensus = { path = "../trove-consensus" }

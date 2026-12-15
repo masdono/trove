@@ -1,0 +1,24 @@
+[package]
+name = "trove-test"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+authors = { workspace = true }
+repository = { workspace = true }
+
+[dependencies]
+tokio = { workspace = true }
+serde = { workspace = true }
+tracing = { workspace = true }
+anyhow = { workspace = true }
+proptest = { workspace = true }
+rstest = { workspace = true }
+serial_test = { workspace = true }
+testcontainers = { workspace = true }
+testcontainers-modules = { workspace = true }
+trove-core = { path = "../trove-core" }
+trove-protocol = { path = "../trove-protocol" }
+trove-storage = { path = "../trove-storage" }
+trove-consensus = { path = "../trove-consensus" }
+trove-scripting = { path = "../trove-scripting" }
+trove-control = { path = "../trove-control" }

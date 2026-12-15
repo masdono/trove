@@ -1,0 +1,10 @@
+# path pattern<TAB>text pattern (Perl). "Redis" here always means the other product.
+.*	[Rr]edistribut(?:e|ed|ing|ion)
+.*	Redis-(?:compatible|like)
+docs/Trove_PRD\.md|docs/Trove_Delivery_Backlog\.csv	Redis 7\.2|Redis(?= (?:Lua|replication|compatibility|releases|deployments|protocol|persistence|family|connections|Cluster)\b)
+docs/Trove_PRD\.md|docs/Trove_Delivery_Backlog\.csv	redis\.(?:io|call|pcall|setresp)|redis-cli|redis-py|node-redis|StackExchange\.Redis
+src/crates/trove-protocol/src/.*	Redis (?:protocol|Protocol|wire protocol|[26]\.0\+)
+src/crates/trove-protocol/src/hello\.rs	redis
+src/crates/trove-protocol/src/types\.rs	redis_(?:version|git_sha1|git_dirty|build_id|mode)|BUSY Redis is busy running a script|LOADING Redis is loading the dataset in memory
+src/crates/trove-scripting/src/(?:runtime|sandbox)\.rs	redis
+src/crates/trove-storage/src/(?:eviction|keyspace)\.rs	add Redis' logarithmic|Like in Redis|Redis glob matching

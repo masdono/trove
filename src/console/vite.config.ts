@@ -13,7 +13,7 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: '../crates/redis-cli/assets',
+    outDir: '../crates/trove-cli/assets',
     emptyOutDir: true,
     minify: 'esbuild',
     rollupOptions: {

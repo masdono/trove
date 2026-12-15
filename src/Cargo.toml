@@ -1,15 +1,15 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/redis-core",
-    "crates/redis-protocol",
-    "crates/redis-storage",
-    "crates/redis-consensus",
-    "crates/redis-control",
-    "crates/redis-scripting",
-    "crates/redis-api",
-    "crates/redis-cli",
-    "crates/redis-test",
+    "crates/trove-core",
+    "crates/trove-protocol",
+    "crates/trove-storage",
+    "crates/trove-consensus",
+    "crates/trove-control",
+    "crates/trove-scripting",
+    "crates/trove-api",
+    "crates/trove-cli",
+    "crates/trove-test",
 ]
 
 [workspace.package]

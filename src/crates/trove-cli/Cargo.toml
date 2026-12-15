@@ -1,0 +1,27 @@
+[package]
+name = "trove-cli"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+authors = { workspace = true }
+repository = { workspace = true }
+
+[[bin]]
+name = "trove-server"
+path = "src/server.rs"
+
+[[bin]]
+name = "trove-cli"
+path = "src/cli.rs"
+
+[dependencies]
+tokio = { workspace = true }
+clap = { workspace = true }
+config = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
+trove-core = { path = "../trove-core" }
+trove-api = { path = "../trove-api" }
+trove-control = { path = "../trove-control" }
+trove-protocol = { path = "../trove-protocol" }
