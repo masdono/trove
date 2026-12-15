@@ -68,6 +68,10 @@ impl Command {
         subcommands.sort_by(|a, b| a.name.cmp(&b.name));
         Command { name: String::from_utf8(name.to_vec()).expect("recorded text is UTF-8"), arity: *arity, flags: flags.iter().map(text).collect(), info: info.clone(), docs, subcommands }
     }
+
+    pub fn has_flag(&self, flag: &str) -> bool {
+        self.flags.iter().any(|f| f == flag)
+    }
 }
 
 fn reply(v: &Value) -> Reply {

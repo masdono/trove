@@ -113,3 +113,19 @@ fn a_missing_row_is_named() {
     let error = check(&rows).unwrap_err();
     assert!(error.contains("GETEX"), "{error}");
 }
+
+#[test]
+fn a_duplicate_row_is_named() {
+    let mut rows = parse(SUPPORT).unwrap();
+    rows.extend(parse(SUPPORT).unwrap().into_iter().filter(|r| r.name == "GETEX"));
+    assert_eq!(check(&rows).unwrap_err(), "GETEX: 2 rows");
+}
+
+#[test]
+fn a_surplus_row_is_named() {
+    let mut rows = parse(SUPPORT).unwrap();
+    let mut row = parse(SUPPORT).unwrap().into_iter().find(|r| r.name == "GETEX").unwrap();
+    row.name = "NOSUCH".into();
+    rows.push(row);
+    assert_eq!(check(&rows).unwrap_err(), "NOSUCH: surplus row");
+}

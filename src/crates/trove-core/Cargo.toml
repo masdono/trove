@@ -6,6 +6,10 @@ license = { workspace = true }
 authors = { workspace = true }
 repository = { workspace = true }
 
+[features]
+# Only for tests that make the journal fail or wait
+faults = ["trove-storage/faults"]
+
 [dependencies]
 trove-protocol = { path = "../trove-protocol" }
 trove-storage = { path = "../trove-storage" }

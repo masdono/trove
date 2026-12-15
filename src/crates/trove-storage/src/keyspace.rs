@@ -91,6 +91,8 @@ struct Data {
     deadlines: BTreeSet<(Deadline, Bytes)>,
     /// The same keys by position, for fair random sampling
     volatile: IndexSet<Bytes>,
+    /// Of all `deadlines`, for their average
+    deadline_sum: u128,
     memory: usize,
 }
 
@@ -98,7 +100,9 @@ impl Data {
     fn insert(&mut self, key: Bytes, entry: KeyEntry) -> Option<KeyEntry> {
         self.memory += entry_size(&key, &entry);
         if let Some(deadline) = entry.expiry {
-            self.deadlines.insert((deadline, key.clone()));
+            if self.deadlines.insert((deadline, key.clone())) {
+                self.deadline_sum += u128::from(deadline.as_millis());
+            }
             self.volatile.insert(key.clone());
         }
         let new_deadline = entry.expiry;
@@ -124,7 +128,9 @@ impl Data {
 
     fn forget_deadline(&mut self, key: Bytes, entry: &KeyEntry) {
         if let Some(deadline) = entry.expiry {
-            self.deadlines.remove(&(deadline, key));
+            if self.deadlines.remove(&(deadline, key)) {
+                self.deadline_sum -= u128::from(deadline.as_millis());
+            }
         }
     }
 }
@@ -229,6 +235,18 @@ impl Database {
     /// Number of keys with a deadline
     pub fn keys_with_expiry(&self) -> usize {
         self.data.read().deadlines.len()
+    }
+
+    /// Average time left of the live keys with a deadline in ms, 0 without any
+    pub fn average_ttl(&self, now: u64) -> u64 {
+        let data = self.data.read();
+        let (mut sum, mut count) = (data.deadline_sum, data.deadlines.len() as u128);
+        // Only those the sweep has not removed yet
+        for (deadline, _) in data.deadlines.iter().take_while(|(d, _)| d.is_expired(now)) {
+            sum -= u128::from(deadline.as_millis());
+            count -= 1;
+        }
+        sum.checked_div(count).map_or(0, |average| average as u64 - now)
     }
 
     /// Get memory usage estimate
@@ -554,8 +572,10 @@ mod tests {
         db.set(Bytes::from("a"), KeyEntry::with_expiry(TroveValue::Integer(1), far));
         db.set(Bytes::from("a"), KeyEntry::with_expiry(TroveValue::Integer(2), far));
         assert_eq!(db.keys_with_expiry(), 1);
+        assert_eq!(db.average_ttl(5), u64::MAX - 5);
         db.set(Bytes::from("a"), KeyEntry::new(TroveValue::String(Bytes::from("longer value"))));
         assert_eq!(db.keys_with_expiry(), 0);
+        assert_eq!(db.average_ttl(5), 0);
         db.delete(b"a");
         assert_eq!(db.memory_usage(), 0);
     }

@@ -227,3 +227,31 @@ fn sort_docs(doc: &mut Value) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn read_returns_the_bytes_of_each_reply() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let mut conn = Conn::connect(listener.local_addr().unwrap().port()).await.unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+
+        // Two replies in one write, and the start of a third that ends in the middle of its text
+        server.write_all(b"+OK\r\n*2\r\n:1\r\n$-1\r\n$6\r\na\r\n").await.unwrap();
+        assert_eq!(conn.read().await.unwrap().0, b"+OK\r\n");
+        assert_eq!(conn.read().await.unwrap().0, b"*2\r\n:1\r\n$-1\r\n");
+        let rest = async {
+            // Only after `read` has seen the first part and waits for more
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            server.write_all(b"\0\xffb\r\n-ERR no\r\n").await.unwrap();
+        };
+        let (third, ()) = tokio::join!(conn.read(), rest);
+        let (raw, frame) = third.unwrap();
+        assert_eq!(raw, b"$6\r\na\r\n\0\xffb\r\n");
+        assert!(matches!(frame, RespFrame::BulkString(Some(text)) if &text[..] == b"a\r\n\0\xffb"));
+        assert_eq!(conn.read().await.unwrap().0, b"-ERR no\r\n");
+    }
+}
