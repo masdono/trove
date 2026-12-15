@@ -263,7 +263,7 @@ the same hand-written cases and compares the raw bytes of every reply. Each case
   are sorted on both sides, and everything else, key specifications included, must be equal in order. The recording is sorted in the same way
   but always complete: nothing is removed from it.
 - `own` is allowed only for these differences: COMMAND COUNT,
-  CONFIG GET, INFO, TIME, client ids, a successful SHUTDOWN (on a server of its own), SCAN (each server is asked with its own cursors until it answers 0, so the requests differ, and the keys found are compared as a set), RANDOMKEY, the three stricter limits (1,048,576 arguments, `max_request_bytes`, and 64 KiB for an inline command even if its end has arrived), and a failed
+  CONFIG GET, INFO, TIME, client ids, a successful SHUTDOWN (on a server of its own), SCAN (each server is asked with its own cursors until it answers 0, so the requests differ, and the keys found are compared as a set), RANDOMKEY, the three stricter limits (1,048,576 arguments, `max_request_bytes`, and 64 KiB for an inline command even if its end has arrived), a zero byte in an inline command or a header line (Redis never answers; Trove runs the command, or refuses the header), and a failed
   login by AUTH or HELLO in a pipeline, which Redis sometimes leaves unanswered and Trove always answers (tested on Trove alone, as a whole conversation that ends with a command showing who is logged in). They are checked for being right, for example TIME
   against the clock, and HELLO's id against CLIENT ID and against a second connection.
 - `src/contract/support.csv` has a row for every command and subcommand in the recorded JSON: name, `supported` or `planned`, PRD feature, owner, mode
