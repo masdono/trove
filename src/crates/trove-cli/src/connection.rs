@@ -1,0 +1,184 @@
+//! One connection: run the requests that have arrived, wait once for the journal, send the replies
+
+use bytes::{Buf, BufMut, BytesMut};
+use std::io::{ErrorKind, Result};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
+use tokio::time::{sleep_until, timeout, Instant};
+use trove_core::engine::After;
+use trove_core::session::Session;
+use trove_protocol::{Limits, Reply, ReplyWriter, RequestParser, RespVersion};
+use trove_storage::journal::Appended;
+
+use crate::listener::Shared;
+
+/// Size of one read and of one write, and of the replies collected before they are sent
+const CHUNK: usize = 64 * 1024;
+/// Unprocessed input up to which the connection goes on reading while it sends
+const INPUT_BEFORE_LOGIN: usize = 256 * 1024;
+/// How long to wait for the client to close after the last reply
+const LINGER: Duration = Duration::from_secs(1);
+
+/// Requests that were run together: their replies, and the highest entry one of them waits for
+#[derive(Default)]
+pub struct Group {
+    replies: Vec<(Reply, RespVersion)>,
+    /// Encoded length of the replies
+    len: usize,
+    pub wait: Option<Appended>,
+}
+
+impl Group {
+    pub fn add(&mut self, wait: Option<Appended>) {
+        if wait.is_some_and(|new| self.wait.is_none_or(|old| old.index < new.index)) {
+            self.wait = wait;
+        }
+    }
+
+    fn reply(&mut self, reply: Reply, version: RespVersion) {
+        self.len += reply.encoded_len(version, CHUNK);
+        self.replies.push((reply, version));
+    }
+}
+
+struct Connection<'a, S> {
+    shared: &'a Shared,
+    session: Session,
+    reader: ReadHalf<S>,
+    writer: WriteHalf<S>,
+    input: BytesMut,
+    /// The client sends nothing more
+    ended: bool,
+    parser: RequestParser,
+}
+
+pub async fn serve<S: AsyncRead + AsyncWrite>(stream: S, shared: &Shared, session: Session) {
+    let (reader, writer) = tokio::io::split(stream);
+    let parser = RequestParser::new();
+    let mut connection = Connection { shared, session, reader, writer, input: BytesMut::new(), ended: false, parser };
+    // An error means that the client is gone or too slow, or that its replies must not be sent.
+    if connection.run().await.is_ok() {
+        connection.linger().await;
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite> Connection<'_, S> {
+    async fn run(&mut self) -> Result<()> {
+        loop {
+            let mut group = Group::default();
+            let close = self.execute(&mut group)?;
+            if self.input.len() <= 2 * CHUNK {
+                // The buffer may have grown to the size of the largest pipeline. While the connection
+                // waits for input, what is left is at most an unfinished line of 64 KiB.
+                self.input = BytesMut::from(&self.input[..]);
+            }
+            if !group.replies.is_empty() {
+                if let Some(entry) = group.wait {
+                    self.shared.waiting.fetch_add(1, Ordering::SeqCst);
+                    let synced = self.shared.engine.journal().wait_durable(entry).await;
+                    self.shared.waiting.fetch_sub(1, Ordering::SeqCst);
+                    synced.map_err(std::io::Error::other)?;
+                }
+                self.send(group.replies).await?;
+            } else if !close {
+                if self.ended {
+                    return Ok(());
+                }
+                tokio::select! {
+                    _ = self.shared.stopped() => return Ok(()),
+                    read = read(&mut self.reader, &mut self.input) => self.ended = read? == 0,
+                }
+            }
+            if close {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Runs complete requests until none is left or their replies fill a chunk. True: close after
+    /// the replies. An error: close at once.
+    fn execute(&mut self, group: &mut Group) -> Result<bool> {
+        while group.len < CHUNK {
+            let limits = Limits { logged_in: self.session.logged_in(), max_request: self.shared.max_request };
+            let args = match self.parser.next(&mut self.input, &limits) {
+                Ok(Some(args)) => args,
+                Ok(None) => return Ok(false),
+                Err(error) => {
+                    // Errors look the same in both versions.
+                    group.reply(Reply::Error([b"ERR ", &error.0[..]].concat().into()), RespVersion::V2);
+                    return Ok(true);
+                }
+            };
+            let outcome = self.shared.engine.execute(&mut self.session, &args, group.wait);
+            group.add(outcome.wait);
+            if let Some(reply) = outcome.reply {
+                group.reply(reply, outcome.version);
+            }
+            match outcome.after {
+                After::Continue => {}
+                After::Close => return Ok(true),
+                After::Drop => return Err(ErrorKind::ConnectionAborted.into()),
+                After::Shutdown => {
+                    self.shared.stop();
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Sends the replies, and reads meanwhile: a client may send a long pipeline before it reads.
+    async fn send(&mut self, replies: Vec<(Reply, RespVersion)>) -> Result<()> {
+        let allowed = if self.session.logged_in() { self.shared.max_request + CHUNK } else { INPUT_BEFORE_LOGIN };
+        let mut writers = replies.into_iter().map(|(reply, version)| ReplyWriter::new(reply, version));
+        let mut writer = writers.next();
+        let mut out = BytesMut::new();
+        let mut deadline = Instant::now() + self.shared.stall_timeout;
+        loop {
+            if out.is_empty() {
+                while let Some(current) = writer.as_mut().filter(|_| out.len() < CHUNK) {
+                    if current.fill(&mut out, CHUNK) {
+                        writer = writers.next();
+                    }
+                }
+                if out.is_empty() {
+                    return Ok(());
+                }
+            }
+            let may_read = !self.ended && self.input.len() + self.parser.held() < allowed;
+            tokio::select! {
+                biased;
+                written = self.writer.write(&out) => match written? {
+                    0 => return Err(ErrorKind::WriteZero.into()),
+                    written => {
+                        out.advance(written);
+                        deadline = Instant::now() + self.shared.stall_timeout;
+                    }
+                },
+                _ = sleep_until(deadline) => return Err(ErrorKind::TimedOut.into()),
+                read = read(&mut self.reader, &mut self.input), if may_read => self.ended = read? == 0,
+            }
+        }
+    }
+
+    /// Closing a socket with unread input resets the connection, and replies still on their way are
+    /// lost. So only the sending side is closed first, and input is thrown away for a moment.
+    async fn linger(&mut self) {
+        let drained = async {
+            self.writer.shutdown().await?;
+            while !self.ended {
+                self.input = BytesMut::new();
+                self.ended = read(&mut self.reader, &mut self.input).await? == 0;
+            }
+            Result::Ok(())
+        };
+        let _ = timeout(LINGER, drained).await;
+    }
+}
+
+/// Reads up to one chunk; 0 = the client sends nothing more
+async fn read<S: AsyncRead>(reader: &mut ReadHalf<S>, input: &mut BytesMut) -> Result<usize> {
+    input.reserve(CHUNK);
+    reader.read_buf(&mut input.limit(CHUNK)).await
+}

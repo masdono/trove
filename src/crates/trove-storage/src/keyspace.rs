@@ -241,7 +241,7 @@ impl Database {
     pub fn average_ttl(&self, now: u64) -> u64 {
         let data = self.data.read();
         let (mut sum, mut count) = (data.deadline_sum, data.deadlines.len() as u128);
-        // Only those the sweep has not removed yet
+        // ponytail: walks the keys that are expired but not swept yet; sum them in the sweep if INFO gets slow
         for (deadline, _) in data.deadlines.iter().take_while(|(d, _)| d.is_expired(now)) {
             sum -= u128::from(deadline.as_millis());
             count -= 1;
@@ -565,9 +565,12 @@ mod tests {
         assert!((350..650).contains(&a), "{a} of 1000");
     }
 
-    #[test]
-    fn memory_and_deadlines_return_to_zero() {
-        let db = Database::new(0);
+    #[tokio::test]
+    async fn memory_and_deadlines_return_to_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal::new(JournalConfig { directory: dir.path().to_path_buf(), ..Default::default() }).unwrap();
+        let keyspace = Keyspace::new(Default::default(), Arc::new(journal)).unwrap();
+        let db = keyspace.default_database();
         let far = Deadline::at_millis(u64::MAX);
         db.set(Bytes::from("a"), KeyEntry::with_expiry(TroveValue::Integer(1), far));
         db.set(Bytes::from("a"), KeyEntry::with_expiry(TroveValue::Integer(2), far));
@@ -576,6 +579,24 @@ mod tests {
         db.set(Bytes::from("a"), KeyEntry::new(TroveValue::String(Bytes::from("longer value"))));
         assert_eq!(db.keys_with_expiry(), 0);
         assert_eq!(db.average_ttl(5), 0);
+        db.delete(b"a");
+        assert_eq!(db.memory_usage(), 0);
+
+        let volatile = |deadline| KeyEntry::with_expiry(TroveValue::Integer(1), Deadline::at_millis(deadline));
+        db.set(Bytes::from("a"), volatile(100));
+        db.set(Bytes::from("a"), volatile(300));
+        assert_eq!(db.average_ttl(5), 295);
+        db.set(Bytes::from("b"), volatile(500));
+        assert_eq!(db.average_ttl(5), 395);
+        db.delete(b"a");
+        assert_eq!(db.average_ttl(5), 495);
+        let mut flush = Batch::new(0, 0);
+        flush.add_entry(BatchEntry::flush(0));
+        let _ = keyspace.commit(flush).unwrap();
+        assert_eq!(db.memory_usage(), 0);
+        assert_eq!(db.average_ttl(5), 0);
+        db.set(Bytes::from("a"), volatile(100));
+        assert_eq!(db.average_ttl(5), 95);
         db.delete(b"a");
         assert_eq!(db.memory_usage(), 0);
     }

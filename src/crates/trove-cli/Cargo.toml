@@ -6,6 +6,9 @@ license = { workspace = true }
 authors = { workspace = true }
 repository = { workspace = true }
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "trove-server"
 path = "src/server.rs"
@@ -14,14 +17,23 @@ path = "src/server.rs"
 name = "trove-cli"
 path = "src/cli.rs"
 
+[features]
+# Only for tests that make the journal fail or wait
+faults = ["trove-core/faults"]
+
 [dependencies]
+trove-core = { path = "../trove-core" }
+trove-protocol = { path = "../trove-protocol" }
+trove-storage = { path = "../trove-storage" }
 tokio = { workspace = true }
+bytes = { workspace = true }
 clap = { workspace = true }
 config = { workspace = true }
+anyhow = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-anyhow = { workspace = true }
-trove-core = { path = "../trove-core" }
-trove-api = { path = "../trove-api" }
-trove-control = { path = "../trove-control" }
-trove-protocol = { path = "../trove-protocol" }
+libc = { workspace = true }
+sha2 = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

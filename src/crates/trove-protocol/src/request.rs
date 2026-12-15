@@ -95,10 +95,11 @@ impl RequestParser {
                 if !limits.logged_in && len > MAX_ARG_BEFORE_LOGIN {
                     return Err(error("unauthenticated bulk length"));
                 }
-                self.used += end + 2 + len as usize + 2;
-                if self.used > limits.max_request {
+                let used = self.used + end + 2 + len as usize + 2;
+                if used > limits.max_request {
                     return Err(error("request too large"));
                 }
+                self.used = used;
                 self.take_line(buf, end + 2);
                 self.arg = Some((Vec::new(), len as usize));
             }
@@ -120,6 +121,14 @@ impl RequestParser {
             self.missing -= 1;
         }
         Ok(Some(std::mem::take(&mut self.args)))
+    }
+
+    /// Received bytes of the request that is not complete yet, without those still in the buffer
+    pub fn held(&self) -> usize {
+        if self.missing == 0 {
+            return 0;
+        }
+        self.used - self.arg.as_ref().map_or(0, |(arg, len)| len - arg.len() + 2)
     }
 
     /// Position of the CR that ends the header at the start of `buf`, once the byte after it is there too.
@@ -234,5 +243,22 @@ mod tests {
             buf.extend_from_slice(&[b'v'; 1000]);
             received += 1000;
         }
+    }
+    /// Whatever the split, the parser and the buffer together hold exactly what has arrived.
+    #[test]
+    fn held_counts_what_left_the_buffer() {
+        let limits = Limits { logged_in: true, max_request: 1 << 20 };
+        let request = b"*3\r\n$3\r\nSET\r\n$0\r\n\r\n$5\r\nvalue\r\n";
+        let (mut parser, mut buf) = (RequestParser::new(), BytesMut::new());
+        for (i, byte) in request.iter().enumerate() {
+            buf.extend_from_slice(&[*byte]);
+            let done = parser.next(&mut buf, &limits).unwrap().is_some();
+            assert_eq!(done, i + 1 == request.len());
+            assert_eq!(parser.held() + buf.len(), if done { 0 } else { i + 1 });
+        }
+        // The connection goes on reading after an error too, while it sends the last replies.
+        let mut buf = BytesMut::from(&b"*1\r\n$2000000\r\n"[..]);
+        parser.next(&mut buf, &limits).unwrap_err();
+        assert_eq!(parser.held() + buf.len(), 14);
     }
 }

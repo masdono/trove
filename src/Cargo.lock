@@ -3371,15 +3371,18 @@ name = "trove-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytes",
  "clap",
  "config",
+ "libc",
+ "sha2",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
- "trove-api",
- "trove-control",
  "trove-core",
  "trove-protocol",
+ "trove-storage",
 ]
 
 [[package]]
