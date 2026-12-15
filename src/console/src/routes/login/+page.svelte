@@ -52,7 +52,7 @@
       <div class="inline-flex items-center justify-center w-16 h-16 bg-primary-600 rounded-2xl mb-6">
         <Lock class="w-8 h-8 text-white" />
       </div>
-      <h1 class="text-2xl font-bold text-surface-900">Sign in to Redis-Svelte</h1>
+      <h1 class="text-2xl font-bold text-surface-900">Sign in to Trove</h1>
       <p class="text-surface-500 mt-2">Management Console</p>
     </div>
 
@@ -149,7 +149,7 @@
     </div>
 
     <p class="text-center text-sm text-surface-500 mt-6">
-      Redis-Svelte Management Console v0.1.0
+      Trove Management Console v0.1.0
     </p>
   </div>
 </div>

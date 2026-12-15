@@ -17,7 +17,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 authors = ["UdaPlatform Team"]
-repository = "https://github.com/udaplatform/redis-svelte"
+repository = "https://github.com/masdono/trove"
 
 [workspace.dependencies]
 tokio = { version = "1.38", features = ["full", "tracing"] }

@@ -73,7 +73,7 @@
       <div class="w-8 h-8 bg-primary-600 rounded-lg flex items-center justify-center">
         <Database class="w-5 h-5 text-white" />
       </div>
-      <span class="font-semibold text-surface-900">Redis-Svelte</span>
+      <span class="font-semibold text-surface-900">Trove</span>
     </div>
     <button
       class="lg:hidden p-2 rounded-lg text-surface-500 hover:bg-surface-100 hover:text-surface-700"

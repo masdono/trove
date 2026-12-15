@@ -1,4 +1,4 @@
-# Redis-Svelte
+# Trove
 
 A Redis-compatible in-memory database with an embedded Svelte management console, written in Rust.
 
@@ -88,7 +88,7 @@ The server uses TOML configuration with environment variable overrides:
 ```toml
 # config.toml
 [server]
-data_directory = "/var/lib/redis-svelte"
+data_directory = "/var/lib/trove"
 bind_address = "0.0.0.0:6379"
 management_bind = "127.0.0.1:8080"
 probe_bind = "127.0.0.1:9090"
@@ -96,17 +96,17 @@ enable_console = true
 
 [database]
 provider = "postgresql"
-connection_string = "postgresql://redis:redis@localhost/redis_svelte"
+connection_string = "postgresql://redis:redis@localhost/trove"
 
 [cluster]
-name = "redis-svelte"
+name = "trove"
 auto_join = true
 ```
 
-Environment variables use `REDIS_SVELTE__` prefix with `__` as separator:
+Environment variables use `TROVE__` prefix with `__` as separator:
 ```bash
-REDIS_SVELTE__SERVER__BIND_ADDRESS=0.0.0.0:6379
-REDIS_SVELTE__DATABASE__CONNECTION_STRING=postgresql://...
+TROVE__SERVER__BIND_ADDRESS=0.0.0.0:6379
+TROVE__DATABASE__CONNECTION_STRING=postgresql://...
 ```
 
 ## API Endpoints

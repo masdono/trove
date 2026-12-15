@@ -30,7 +30,7 @@ pub struct ServerConfig {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
-            data_directory: PathBuf::from("/var/lib/redis-svelte"),
+            data_directory: PathBuf::from("/var/lib/trove"),
             bind_address: "0.0.0.0:6379".parse().unwrap(),
             management_bind: "127.0.0.1:8080".parse().unwrap(),
             probe_bind: "127.0.0.1:9090".parse().unwrap(),
@@ -57,7 +57,7 @@ impl Default for DatabaseConfig {
     fn default() -> Self {
         Self {
             provider: "postgresql".to_string(),
-            connection_string: "postgresql://redis:redis@localhost/redis_svelte".to_string(),
+            connection_string: "postgresql://redis:redis@localhost/trove".to_string(),
             max_connections: 20,
             min_connections: 5,
             connect_timeout: 30,
@@ -399,7 +399,7 @@ impl Default for AppConfig {
             server: ServerConfig::default(),
             database: DatabaseConfig::default(),
             cluster: ClusterConfig {
-                name: "redis-svelte".to_string(),
+                name: "trove".to_string(),
                 auto_join: true,
                 voter_policy: VoterPolicyConfig::default(),
                 placement: PlacementConfig::default(),

@@ -1,4 +1,4 @@
-// API Types for Redis-Svelte Management Console
+// API Types for Trove Management Console
 
 export interface ClusterStatus {
   clusterId: string;

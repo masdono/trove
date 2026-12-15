@@ -86,7 +86,7 @@
   <div class="flex items-center justify-between">
     <div>
       <h1 class="text-2xl font-bold text-surface-900">Cluster Overview</h1>
-      <p class="text-surface-500 mt-1">Monitor your Redis-Svelte cluster health and performance</p>
+      <p class="text-surface-500 mt-1">Monitor your Trove cluster health and performance</p>
     </div>
     <button class="btn-secondary" on:click={refresh} disabled={refreshing}>
       <RefreshCw class="w-5 h-5" class:animate-spin={refreshing} />

@@ -29,7 +29,7 @@ pub struct JournalConfig {
 impl Default for JournalConfig {
     fn default() -> Self {
         Self {
-            directory: PathBuf::from("/var/lib/redis-svelte/journal"),
+            directory: PathBuf::from("/var/lib/trove/journal"),
             segment_size: 128 * 1024 * 1024, // 128 MiB
             sync_policy: SyncPolicy::EveryWrite,
             max_segments: 100,

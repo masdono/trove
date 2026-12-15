@@ -40,7 +40,7 @@ impl Server {
     }
 
     pub async fn run(&self) -> Result<()> {
-        info!("Starting Redis-Svelte server");
+        info!("Starting Trove server");
         info!("Data plane: {}", self.config.bind_address);
         info!("Management: {}", self.config.management_bind);
         info!("Probes: {}", self.config.probe_bind);

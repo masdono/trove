@@ -28,7 +28,7 @@ pub struct SnapshotConfig {
 impl Default for SnapshotConfig {
     fn default() -> Self {
         Self {
-            directory: PathBuf::from("/var/lib/redis-svelte/snapshots"),
+            directory: PathBuf::from("/var/lib/trove/snapshots"),
             max_snapshots: 10,
             compression_enabled: true,
             checksum_enabled: true,

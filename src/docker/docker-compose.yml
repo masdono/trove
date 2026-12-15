@@ -4,7 +4,7 @@ services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_DB: redis_svelte
+      POSTGRES_DB: trove
       POSTGRES_USER: redis
       POSTGRES_PASSWORD: redis
     ports:
@@ -12,12 +12,12 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U redis -d redis_svelte"]
+      test: ["CMD-SHELL", "pg_isready -U redis -d trove"]
       interval: 5s
       timeout: 5s
       retries: 5
 
-  redis-svelte:
+  trove:
     build:
       context: ..
       dockerfile: docker/Dockerfile
@@ -26,16 +26,16 @@ services:
       - "8080:8080"
       - "9090:9090"
     environment:
-      - REDIS_SVELTE_SERVER__DATA_DIRECTORY=/data
-      - REDIS_SVELTE_SERVER__BIND_ADDRESS=0.0.0.0:6379
-      - REDIS_SVELTE_SERVER__MANAGEMENT_BIND=0.0.0.0:8080
-      - REDIS_SVELTE_SERVER__PROBE_BIND=0.0.0.0:9090
-      - REDIS_SVELTE_DATABASE__PROVIDER=postgresql
-      - REDIS_SVELTE_DATABASE__CONNECTION_STRING=postgresql://redis:redis@postgres/redis_svelte
-      - REDIS_SVELTE_CLUSTER__NAME=redis-svelte
-      - REDIS_SVELTE_CLUSTER__AUTO_JOIN=true
-      - REDIS_SVELTE_SECURITY__TLS__ENABLED=false
-      - REDIS_SVELTE_SECURITY__AUTH__ENABLED=false
+      - TROVE_SERVER__DATA_DIRECTORY=/data
+      - TROVE_SERVER__BIND_ADDRESS=0.0.0.0:6379
+      - TROVE_SERVER__MANAGEMENT_BIND=0.0.0.0:8080
+      - TROVE_SERVER__PROBE_BIND=0.0.0.0:9090
+      - TROVE_DATABASE__PROVIDER=postgresql
+      - TROVE_DATABASE__CONNECTION_STRING=postgresql://redis:redis@postgres/trove
+      - TROVE_CLUSTER__NAME=trove
+      - TROVE_CLUSTER__AUTO_JOIN=true
+      - TROVE_SECURITY__TLS__ENABLED=false
+      - TROVE_SECURITY__AUTH__ENABLED=false
       - RUST_LOG=info
     volumes:
       - redis_data:/data
@@ -57,7 +57,7 @@ services:
     environment:
       - VITE_API_URL=http://localhost:8080
     depends_on:
-      - redis-svelte
+      - trove
 
 volumes:
   postgres_data:

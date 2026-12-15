@@ -1,4 +1,4 @@
-// API Client for Redis-Svelte Management Console
+// API Client for Trove Management Console
 
 import { authStore } from '$stores/auth';
 import type { ApiError } from './types';

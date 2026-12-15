@@ -39,7 +39,7 @@ async fn console_index() -> Html<&'static str> {
 <!DOCTYPE html>
 <html>
 <head>
-    <title>Redis-Svelte Console</title>
+    <title>Trove Console</title>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <style>
@@ -54,7 +54,7 @@ async fn console_index() -> Html<&'static str> {
 <body>
     <div class="container">
         <div class="card">
-            <h1>Redis-Svelte Management Console</h1>
+            <h1>Trove Management Console</h1>
             <p class="text-surface-500">The embedded management console will be available here once the Svelte frontend is built.</p>
             <div class="mt-6">
                 <span class="status healthy">● Server Running</span>
