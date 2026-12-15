@@ -8,3 +8,4 @@ src/crates/trove-protocol/src/hello\.rs	redis
 src/crates/trove-protocol/src/types\.rs	redis_(?:version|git_sha1|git_dirty|build_id|mode)|BUSY Redis is busy running a script|LOADING Redis is loading the dataset in memory
 src/crates/trove-scripting/src/(?:runtime|sandbox)\.rs	redis
 src/crates/trove-storage/src/(?:eviction|keyspace)\.rs	add Redis' logarithmic|Like in Redis|Redis glob matching
+src/crates/.*\.rs	[Aa]s in Redis|[Ll]ike Redis|like in Redis

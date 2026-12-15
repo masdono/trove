@@ -129,35 +129,6 @@ pub struct KeyValue {
     pub version: u64,        // Version for optimistic locking
 }
 
-/// Trove database selector
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct DatabaseIndex(pub u8);
-
-impl DatabaseIndex {
-    pub const DEFAULT: DatabaseIndex = DatabaseIndex(0);
-    pub const MAX: DatabaseIndex = DatabaseIndex(15);
-
-    pub fn new(index: u8) -> Option<Self> {
-        if index <= 15 {
-            Some(DatabaseIndex(index))
-        } else {
-            None
-        }
-    }
-}
-
-impl From<u8> for DatabaseIndex {
-    fn from(index: u8) -> Self {
-        DatabaseIndex(index.min(15))
-    }
-}
-
-impl From<DatabaseIndex> for u8 {
-    fn from(idx: DatabaseIndex) -> u8 {
-        idx.0
-    }
-}
-
 /// Client information
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClientInfo {
@@ -168,7 +139,7 @@ pub struct ClientInfo {
     pub age: u64,
     pub idle: u64,
     pub flags: String,
-    pub db: DatabaseIndex,
+    pub db: u8,
     pub sub_count: usize,
     pub psub_count: usize,
     pub multi_count: usize,
@@ -286,7 +257,7 @@ pub struct ClusterInfo {
 /// Keyspace information
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KeyspaceInfo {
-    pub db: DatabaseIndex,
+    pub db: u8,
     pub keys: u64,
     pub expires: u64,
     pub avg_ttl: u64,

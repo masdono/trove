@@ -276,7 +276,7 @@ impl Database {
 
 /// Redis glob matching on raw bytes: `*`, `?`, `[a-z]`, `[^a]` and `\` escapes
 pub fn glob_match(text: &[u8], pattern: &[u8]) -> bool {
-    // As in the reference, empty text matches only the empty pattern, not even `*`.
+    // As in Redis, empty text matches only the empty pattern, not even `*`.
     if text.is_empty() {
         return pattern.is_empty();
     }
@@ -328,7 +328,7 @@ fn match_class(pattern: &[u8], byte: u8) -> (bool, usize) {
             matched |= pattern[i + 1] == byte;
             i += 2;
         } else if i + 2 < pattern.len() && pattern[i + 1] == b'-' {
-            // The reference compares signed chars, so a bound of 0x80 or more is below 'a'.
+            // As in Redis, chars are signed, so a bound of 0x80 or more is below 'a'.
             let (a, b) = (pattern[i] as i8, pattern[i + 2] as i8);
             matched |= (a.min(b)..=a.max(b)).contains(&(byte as i8));
             i += 3;

@@ -52,6 +52,7 @@ pub enum EncodeError {
 /// RESP decoder with bounded memory usage
 pub struct RespDecoder {
     max_frame_size: usize,
+    max_elements: usize,
     version: RespVersion,
     array_depth: usize,
     array_element_count: usize,
@@ -72,19 +73,20 @@ struct Scan {
 impl RespDecoder {
     /// Create a new decoder with default settings
     pub fn new() -> Self {
-        Self {
-            max_frame_size: DEFAULT_MAX_FRAME_SIZE,
-            version: RespVersion::V2,
-            array_depth: 0,
-            array_element_count: 0,
-            scan: Scan::default(),
-        }
+        Self::with_max_frame_size(DEFAULT_MAX_FRAME_SIZE)
+    }
+
+    /// Create a decoder for replies of a trusted server: their size is limited only by the memory for
+    /// the data that arrives. Nesting stays limited.
+    pub fn unlimited() -> Self {
+        Self { max_elements: usize::MAX, ..Self::with_max_frame_size(usize::MAX) }
     }
 
     /// Create a new decoder with custom max frame size
     pub fn with_max_frame_size(max_frame_size: usize) -> Self {
         Self {
             max_frame_size,
+            max_elements: MAX_ARRAY_ELEMENTS,
             version: RespVersion::V2,
             array_depth: 0,
             array_element_count: 0,
@@ -144,7 +146,7 @@ impl RespDecoder {
                         if len > self.max_frame_size {
                             return Err(DecodeError::FrameTooLarge(len, self.max_frame_size));
                         }
-                        end += len + 2;
+                        end = len.checked_add(2).and_then(|len| end.checked_add(len)).ok_or_else(invalid)?;
                         if buf.len() < end {
                             return Ok(None);
                         }
@@ -155,10 +157,10 @@ impl RespDecoder {
                         if scan.open.len() >= MAX_ARRAY_DEPTH {
                             return Err(DecodeError::ArrayDepthExceeded(scan.open.len(), MAX_ARRAY_DEPTH));
                         }
-                        if len > MAX_ARRAY_ELEMENTS {
-                            return Err(DecodeError::ArrayElementsExceeded(len, MAX_ARRAY_ELEMENTS));
+                        if len > self.max_elements {
+                            return Err(DecodeError::ArrayElementsExceeded(len, self.max_elements));
                         }
-                        children = if b"%|".contains(&kind) { len * 2 } else { len };
+                        children = if b"%|".contains(&kind) { len.checked_mul(2).ok_or_else(invalid)? } else { len };
                     }
                 }
             }
@@ -285,8 +287,8 @@ impl RespDecoder {
         }
 
         let len = len as usize;
-        if len > MAX_ARRAY_ELEMENTS {
-            return Err(DecodeError::ArrayElementsExceeded(len, MAX_ARRAY_ELEMENTS));
+        if len > self.max_elements {
+            return Err(DecodeError::ArrayElementsExceeded(len, self.max_elements));
         }
 
         self.array_depth += 1;
@@ -435,8 +437,8 @@ impl RespDecoder {
         }
 
         let len = len as usize;
-        if len > MAX_ARRAY_ELEMENTS {
-            return Err(DecodeError::ArrayElementsExceeded(len, MAX_ARRAY_ELEMENTS));
+        if len > self.max_elements {
+            return Err(DecodeError::ArrayElementsExceeded(len, self.max_elements));
         }
 
         self.array_depth += 1;
@@ -487,8 +489,8 @@ impl RespDecoder {
         }
 
         let len = len as usize;
-        if len > MAX_ARRAY_ELEMENTS {
-            return Err(DecodeError::ArrayElementsExceeded(len, MAX_ARRAY_ELEMENTS));
+        if len > self.max_elements {
+            return Err(DecodeError::ArrayElementsExceeded(len, self.max_elements));
         }
 
         self.array_depth += 1;
@@ -530,8 +532,8 @@ impl RespDecoder {
         }
 
         let len = len as usize;
-        if len > MAX_ARRAY_ELEMENTS {
-            return Err(DecodeError::ArrayElementsExceeded(len, MAX_ARRAY_ELEMENTS));
+        if len > self.max_elements {
+            return Err(DecodeError::ArrayElementsExceeded(len, self.max_elements));
         }
 
         self.array_depth += 1;
@@ -573,8 +575,8 @@ impl RespDecoder {
         }
 
         let len = len as usize;
-        if len > MAX_ARRAY_ELEMENTS {
-            return Err(DecodeError::ArrayElementsExceeded(len, MAX_ARRAY_ELEMENTS));
+        if len > self.max_elements {
+            return Err(DecodeError::ArrayElementsExceeded(len, self.max_elements));
         }
 
         self.array_depth += 1;

@@ -24,7 +24,7 @@ impl Deadline {
         self.ms
     }
 
-    /// Expired only after its deadline, as in the reference: at exactly the deadline the key is still there.
+    /// Expired only after its deadline, as in Redis: at exactly the deadline the key is still there.
     pub fn is_expired(&self, now: u64) -> bool {
         self.ms < now
     }
