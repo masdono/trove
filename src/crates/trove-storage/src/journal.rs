@@ -5,7 +5,7 @@ use bytes::{Buf, BufMut, Bytes, BytesMut};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
-use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -448,7 +448,7 @@ struct Segment {
 impl Segment {
     fn create(dir: &Path, id: u64, first_index: u64) -> Result<Self, JournalError> {
         let path = dir.join(format!("segment-{:08}.log", id));
-        let file = OpenOptions::new().create_new(true).append(true).read(true).open(&path)?;
+        let file = private_file().create_new(true).append(true).read(true).open(&path)?;
         sync_dir(dir)?;
         Ok(Self { path, file, len: 0, first_index })
     }
@@ -512,7 +512,7 @@ impl Segment {
             return Err(JournalError::CommittedDataLost { found: index, committed });
         }
         let archive = self.path.with_extension(format!("torn-{}", current_timestamp_ms()));
-        let mut file = File::create(&archive)?;
+        let mut file = private_file().create(true).truncate(true).write(true).open(&archive)?;
         file.write_all(&data[offset..])?;
         file.sync_all()?;
         sync_dir(self.path.parent().expect("segments live in a directory"))?;
@@ -553,6 +553,23 @@ fn corrupted(offset: usize, reason: &str) -> JournalError {
     JournalError::CorruptedEntry { offset: offset as u64, reason: reason.to_string() }
 }
 
+/// Options for files that only the owner may read, if they are new
+fn private_file() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+}
+
+/// Create the journal folder and missing parents, for the owner only
+fn create_private_dir(dir: &Path) -> Result<(), JournalError> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    Ok(builder.create(dir)?)
+}
+
 /// Make file creation and removal durable
 fn sync_dir(dir: &Path) -> Result<(), JournalError> {
     #[cfg(unix)]
@@ -569,7 +586,7 @@ struct CommitMark(File);
 
 impl CommitMark {
     fn open(dir: &Path) -> Result<(Self, u64), JournalError> {
-        let mut file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(dir.join("COMMITTED"))?;
+        let mut file = private_file().create(true).truncate(false).read(true).write(true).open(dir.join("COMMITTED"))?;
         let mut data = Vec::new();
         file.read_to_end(&mut data)?;
         let index = match <[u8; 12]>::try_from(data.as_slice()) {
@@ -633,11 +650,20 @@ struct Shared {
     /// Held during every fsync. Taken after `inner`, never before it.
     sync_lock: Mutex<CommitMark>,
     dirty: Notify,
+    #[cfg(feature = "faults")]
+    faults: crate::faults::Faults,
 }
 
 impl Shared {
     fn fail(&self) {
         self.durable.send_modify(|d| d.failed = true);
+    }
+
+    /// Always Ok, unless a test asked for an error in place of this operation's result
+    fn fault(&self, _operation: &'static str) -> std::io::Result<()> {
+        #[cfg(feature = "faults")]
+        self.faults.before(_operation)?;
+        Ok(())
     }
 
     /// The only place that fsyncs journal data. One at a time, and the result is published
@@ -647,7 +673,7 @@ impl Shared {
         if self.durable.borrow().failed {
             return Err(JournalError::Failed);
         }
-        if let Err(e) = file.sync_data() {
+        if let Err(e) = self.fault("sync").and_then(|()| file.sync_data()) {
             tracing::error!(error = %e, "journal fsync failed; refusing further writes");
             // Never retry: the kernel may already have dropped the dirty pages.
             self.fail();
@@ -686,7 +712,10 @@ impl Shared {
                 // Failures are published by sync_file itself.
                 let _ = shared.sync_file(&file, index, epoch);
             }
-            Err(_) => shared.fail(),
+            Err(e) => {
+                tracing::error!(error = %e, "journal fsync failed; refusing further writes");
+                shared.fail();
+            }
         })
         .await;
         if done.is_err() {
@@ -727,12 +756,22 @@ impl Drop for Journal {
 impl Journal {
     /// Open the journal, verifying every record and repairing an incomplete tail
     pub fn new(config: JournalConfig) -> Result<Self, JournalError> {
-        std::fs::create_dir_all(&config.directory)?;
-        let lock = OpenOptions::new().create(true).truncate(false).write(true).open(config.directory.join("LOCK"))?;
+        create_private_dir(&config.directory)?;
+        #[cfg(feature = "faults")]
+        let config = JournalConfig {
+            segment_size: crate::faults::segment_size(&config.directory).unwrap_or(config.segment_size),
+            ..config
+        };
+        let lock = private_file().create(true).truncate(false).write(true).open(config.directory.join("LOCK"))?;
         match lock.try_lock() {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => return Err(JournalError::Locked(config.directory)),
             Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+        // Otherwise a power failure could remove a new folder together with confirmed entries.
+        // Folders that exist already may come from a start that crashed before this point.
+        for dir in config.directory.canonicalize()?.ancestors() {
+            sync_dir(dir).map_err(|e| std::io::Error::other(format!("cannot sync folder {}: {e}", dir.display())))?;
         }
 
         let mut ids = Vec::new();
@@ -783,12 +822,16 @@ impl Journal {
         inner.segments.last().expect("segment").file.sync_data()?;
         mark.write(index)?;
 
+        #[cfg(feature = "faults")]
+        let faults = crate::faults::Faults::new(&config.directory);
         let shared = Arc::new(Shared {
             config,
             inner: Mutex::new(inner),
             durable: watch::Sender::new(Durable { index, failed: false, epoch: next_epoch() }),
             sync_lock: Mutex::new(mark),
             dirty: Notify::new(),
+            #[cfg(feature = "faults")]
+            faults,
         });
         let flusher = tokio::spawn(shared.clone().run_flusher());
         Ok(Self { shared, flusher, _lock: lock })
@@ -809,6 +852,25 @@ impl Journal {
         self.shared.durable.borrow().index
     }
 
+    /// Token of the last appended entry, for `wait_durable` and `is_lost`
+    pub fn position(&self) -> Appended {
+        let inner = self.shared.inner.lock();
+        Appended { index: inner.index, epoch: self.shared.durable.borrow().epoch }
+    }
+
+    /// Whether a write, an fsync or the creation of a segment failed. That is final: the journal
+    /// accepts nothing more until it is opened again.
+    pub fn has_failed(&self) -> bool {
+        self.shared.durable.borrow().failed
+    }
+
+    /// Whether the journal failed before this entry was synced, so that it never will be.
+    /// Does not wait.
+    pub fn is_lost(&self, entry: Appended) -> bool {
+        let durable = *self.shared.durable.borrow();
+        durable.failed && (durable.epoch != entry.epoch || durable.index < entry.index)
+    }
+
     /// Raise the term (for leadership changes). Terms never go back.
     pub fn set_term(&self, term: u64) {
         let mut inner = self.shared.inner.lock();
@@ -824,8 +886,20 @@ impl Journal {
 
     /// Append a batch without waiting for fsync. Callers must not acknowledge the
     /// write before `wait_durable` returns.
-    pub fn append(&self, mut batch: Batch) -> Result<Appended, JournalError> {
+    ///
+    /// Any IO error is final, a full disk too: what reached the file is unknown then, and more
+    /// entries behind an unfinished one would make the journal unreadable.
+    pub fn append(&self, batch: Batch) -> Result<Appended, JournalError> {
+        self.append_limited(batch, u32::MAX as usize)
+    }
+
+    fn append_limited(&self, mut batch: Batch, max_payload: usize) -> Result<Appended, JournalError> {
         let config = &self.shared.config;
+        if self.has_failed() {
+            return Err(JournalError::Failed);
+        }
+        // Before the lock: a test may hold the append here until a sync is held, which needs the lock.
+        let fault = self.shared.fault("append");
         let mut inner = self.shared.inner.lock();
         let durable = *self.shared.durable.borrow();
         if durable.failed {
@@ -836,14 +910,15 @@ impl Journal {
         batch.timestamp_ms = current_timestamp_ms();
 
         let payload = batch.encode()?;
-        let payload_len = u32::try_from(payload.len())
-            .map_err(|_| JournalError::EntryTooLarge { size: payload.len(), max: u32::MAX as usize })?;
+        if payload.len() > max_payload {
+            return Err(JournalError::EntryTooLarge { size: payload.len(), max: max_payload });
+        }
         let header = EntryHeader::new(
             batch.term,
             batch.index,
             batch.timestamp_ms,
             batch.entries.len() as u32,
-            payload_len,
+            payload.len() as u32,
             crc32fast::hash(&payload),
         );
         let mut record = BytesMut::with_capacity(EntryHeader::SIZE + payload.len());
@@ -854,21 +929,28 @@ impl Journal {
         if current.len > 0 && current.len + record.len() as u64 > config.segment_size as u64 {
             // Older segments are always fully synced, so the flusher only handles the last one.
             self.shared.sync_file(&current.file, inner.index, durable.epoch)?;
-            // Taken even if creation fails half way: a retry must not meet the leftover file.
-            let id = inner.next_segment_id;
+            let segment = self
+                .shared
+                .fault("create")
+                .map_err(JournalError::from)
+                .and_then(|()| Segment::create(&config.directory, inner.next_segment_id, batch.index))
+                .inspect_err(|e| {
+                    tracing::error!(error = %e, "could not create a journal segment; refusing further writes");
+                    self.shared.fail();
+                })?;
             inner.next_segment_id += 1;
-            let segment = Segment::create(&config.directory, id, batch.index)?;
             inner.segments.push(segment);
         }
 
         let segment = inner.segments.last_mut().expect("journal always has a segment");
-        if let Err(e) = segment.file.write_all(&record) {
-            // A full disk is harmless once the partial record is removed. Any other error may
-            // be about earlier records that never reached the disk, so it is final.
-            let disk_full = matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded);
-            if segment.file.set_len(segment.len).is_err() || !disk_full {
-                self.shared.fail();
-            }
+        let written = fault.and_then(|()| segment.file.write_all(&record));
+        #[cfg(feature = "faults")]
+        if written.as_ref().is_err_and(crate::faults::is_partial) {
+            let _ = segment.file.write_all(&record[..record.len() / 2]);
+        }
+        if let Err(e) = written {
+            tracing::error!(error = %e, "journal write failed; refusing further writes");
+            self.shared.fail();
             return Err(e.into());
         }
         segment.len += record.len() as u64;
@@ -912,15 +994,10 @@ impl Journal {
     /// Wait until everything appended so far is safe. Replies to reads need this too:
     /// a batch is visible in memory before its fsync finishes, and stays so if that fails.
     pub async fn barrier(&self) -> Result<(), JournalError> {
-        let last = {
-            let inner = self.shared.inner.lock();
-            let durable = *self.shared.durable.borrow();
-            if durable.failed {
-                return Err(JournalError::Failed);
-            }
-            Appended { index: inner.index, epoch: durable.epoch }
-        };
-        self.wait_durable(last).await
+        if self.has_failed() {
+            return Err(JournalError::Failed);
+        }
+        self.wait_durable(self.position()).await
     }
 
     /// Read a batch at the given index
@@ -1206,6 +1283,19 @@ mod tests {
         assert_eq!(journal.commit_index(), 1);
         assert!(journal.barrier().await.is_err(), "reads are fenced as well");
         assert!(matches!(journal.wait_durable(pending).await, Err(JournalError::Failed)));
+    }
+
+    #[tokio::test]
+    async fn a_refused_size_is_not_final() {
+        let dir = TempDir::new().unwrap();
+        let journal = Journal::new(JournalConfig { directory: dir.path().to_path_buf(), ..Default::default() }).unwrap();
+        let size = Batch::new(0, 0).encode().unwrap().len();
+        let refused = journal.append_limited(Batch::new(0, 0), size - 1);
+        assert!(matches!(refused, Err(JournalError::EntryTooLarge { size: s, max }) if s == size && max == size - 1));
+        assert!(!journal.has_failed());
+        let appended = journal.append_limited(Batch::new(0, 0), size).unwrap();
+        journal.wait_durable(appended).await.unwrap();
+        assert_eq!(journal.append_batch(Batch::new(0, 0)).await.unwrap(), 2);
     }
 
     #[tokio::test]

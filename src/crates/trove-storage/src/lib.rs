@@ -1,5 +1,7 @@
 //! Trove storage engine with append-only journal and ordered mutation executor
 
+#[cfg(feature = "faults")]
+mod faults;
 pub mod journal;
 pub mod keyspace;
 pub mod expiry;
