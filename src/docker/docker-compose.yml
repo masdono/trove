@@ -1,0 +1,64 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: redis_svelte
+      POSTGRES_USER: redis
+      POSTGRES_PASSWORD: redis
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U redis -d redis_svelte"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis-svelte:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    ports:
+      - "6379:6379"
+      - "8080:8080"
+      - "9090:9090"
+    environment:
+      - REDIS_SVELTE_SERVER__DATA_DIRECTORY=/data
+      - REDIS_SVELTE_SERVER__BIND_ADDRESS=0.0.0.0:6379
+      - REDIS_SVELTE_SERVER__MANAGEMENT_BIND=0.0.0.0:8080
+      - REDIS_SVELTE_SERVER__PROBE_BIND=0.0.0.0:9090
+      - REDIS_SVELTE_DATABASE__PROVIDER=postgresql
+      - REDIS_SVELTE_DATABASE__CONNECTION_STRING=postgresql://redis:redis@postgres/redis_svelte
+      - REDIS_SVELTE_CLUSTER__NAME=redis-svelte
+      - REDIS_SVELTE_CLUSTER__AUTO_JOIN=true
+      - REDIS_SVELTE_SECURITY__TLS__ENABLED=false
+      - REDIS_SVELTE_SECURITY__AUTH__ENABLED=false
+      - RUST_LOG=info
+    volumes:
+      - redis_data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  console:
+    build:
+      context: ../console
+      dockerfile: Dockerfile
+    ports:
+      - "5173:5173"
+    environment:
+      - VITE_API_URL=http://localhost:8080
+    depends_on:
+      - redis-svelte
+
+volumes:
+  postgres_data:
+  redis_data:

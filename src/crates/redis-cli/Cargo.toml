@@ -1,0 +1,27 @@
+[package]
+name = "redis-cli"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+authors = { workspace = true }
+repository = { workspace = true }
+
+[[bin]]
+name = "redis-server"
+path = "src/server.rs"
+
+[[bin]]
+name = "redis-cli"
+path = "src/cli.rs"
+
+[dependencies]
+tokio = { workspace = true }
+clap = { workspace = true }
+config = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
+redis-core = { path = "../redis-core" }
+redis-api = { path = "../redis-api" }
+redis-control = { path = "../redis-control" }
+redis-protocol = { path = "../redis-protocol" }
