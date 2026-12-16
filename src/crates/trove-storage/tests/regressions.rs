@@ -199,7 +199,7 @@ async fn expired_keys_are_invisible() {
     assert!(db.get(b"k", current_time_ms()).is_none());
     assert!(!db.exists(b"k", current_time_ms()));
     assert!(db.random_key(current_time_ms()).is_none());
-    assert!(db.scan(0, None, None, 10, current_time_ms()).1.is_empty());
+    assert!(db.scan(0, None, 10, |entry| !entry.is_expired(current_time_ms())).1.is_empty());
     keyspace.execute_batch(set("k", "new")).await.unwrap();
     assert_eq!(db.get(b"k", current_time_ms()).unwrap().value, string("new"));
 }
@@ -345,7 +345,7 @@ async fn scan_with_type_still_advances() {
     let db = keyspace.default_database();
     let (mut cursor, mut rounds) = (0, 0);
     loop {
-        let (next, keys) = db.scan(cursor, Some(b"*"), Some(ValueType::List), 10, 0);
+        let (next, keys) = db.scan(cursor, Some(b"*"), 10, |entry| entry.value.value_type() == ValueType::List);
         assert!(keys.is_empty());
         assert!(rounds > 0 || next != 0, "first round must not end the scan");
         cursor = next;
@@ -355,7 +355,7 @@ async fn scan_with_type_still_advances() {
             break;
         }
     }
-    assert_eq!(db.scan(0, Some(b"*"), Some(ValueType::String), 100, 0).1.len(), 25);
+    assert_eq!(db.scan(0, Some(b"*"), 100, |entry| entry.value.value_type() == ValueType::String).1.len(), 25);
 }
 
 #[tokio::test]

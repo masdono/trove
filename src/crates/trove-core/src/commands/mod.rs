@@ -45,10 +45,15 @@ impl Ctx<'_> {
     /// The live entry of a key, counted as a hit or a miss
     fn read(&self, key: &[u8]) -> Option<KeyEntry> {
         let entry = self.db().get(key, self.now);
-        let stats = self.engine.stats();
-        let counter = if entry.is_some() { &stats.keyspace_hits } else { &stats.keyspace_misses };
-        counter.fetch_add(1, Ordering::Relaxed);
+        self.count_lookup(entry.is_some());
         entry
+    }
+
+    /// A hit or a miss
+    fn count_lookup(&self, found: bool) {
+        let stats = self.engine.stats();
+        let counter = if found { &stats.keyspace_hits } else { &stats.keyspace_misses };
+        counter.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The string at a key, `None` if there is none
@@ -68,6 +73,8 @@ impl Ctx<'_> {
 
     fn set(&mut self, db: u8, key: &Bytes, value: TroveValue, expiry_ms: Option<u64>) {
         // The keyspace copies key and value into memory of their own when it applies the change.
+        // ponytail: each change writes the whole value to the journal again, also for EXPIRE, PERSIST, RENAME, COPY and MOVE
+        // (about 0.7 s for 100 MB). If that takes too long, add a journal entry that only sets the deadline.
         self.changes.push(BatchEntry::set(key.clone(), value, expiry_ms, 0).in_db(db));
     }
 
@@ -121,8 +128,14 @@ pub fn handler(name: &str) -> Option<Handler> {
         "scan" => keys::scan,
         "ttl" => keys::ttl,
         "type" => keys::type_,
+        "command" => server::command,
+        "command|count" => server::command_count,
+        "command|docs" => server::command_docs,
+        "command|info" => server::command_info,
+        "config|get" => server::config_get,
         "info" => server::info,
         "shutdown" => server::shutdown,
+        "time" => server::time,
         "append" => strings::append,
         "decr" => strings::decr,
         "decrby" => strings::decrby,
@@ -148,6 +161,11 @@ pub fn handler(name: &str) -> Option<Handler> {
     })
 }
 
+/// Whether Trove has the command or a subcommand of it
+fn is_supported(command: &Command) -> bool {
+    handler(&command.name).is_some() || command.subcommands.iter().any(is_supported)
+}
+
 pub struct Found {
     pub command: &'static Command,
     pub handler: Handler,
@@ -156,7 +174,7 @@ pub struct Found {
 /// The supported command a request names, if the number of its arguments is right
 pub fn find(args: &[Bytes]) -> Result<Found, Reply> {
     let has_handler = |c: &&Command| handler(&c.name).is_some();
-    let Some(base) = metadata::find(&args[0]).filter(|c| has_handler(c) || c.subcommands.iter().any(|s| has_handler(&s))) else {
+    let Some(base) = metadata::find(&args[0]).filter(|c| is_supported(c)) else {
         return Err(unknown_command(args));
     };
     let command = match args.get(1) {

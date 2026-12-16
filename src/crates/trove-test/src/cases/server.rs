@@ -4,7 +4,7 @@ use tempfile::tempdir;
 use trove_protocol::RespFrame;
 
 use crate::case::*;
-use crate::compare::{Own, Program};
+use crate::compare::{now, Own, Program};
 
 const SUCCESS: Covers = Covers::Success(&[]);
 
@@ -31,7 +31,130 @@ pub fn cases() -> Vec<Case> {
                 .flat_map(|line| [cmd(line).error(), cmd("PING")])
                 .collect(),
         ),
+        steps(
+            "command",
+            [
+                "COMMAND",
+                "COMMAND INFO",
+                "COMMAND INFO GET ACL GET NOPE",
+                "COMMAND INFO client CONFIG command set",
+                "command info client|id CLIENT|ID client|list client|nope get|x client|id|x client| | acl|whoami time\0 ",
+                "COMMAND DOCS",
+                "COMMAND DOCS GET ACL",
+                "COMMAND DOCS client CONFIG command set",
+                "command docs client|id GET CLIENT|ID GET client|list client|nope get|x client|id|x client| | acl|whoami time\0 ",
+                "COMMAND DOCS NOPE",
+            ]
+            .map(|line| cmd(line).ok(&[]).command())
+            .into(),
+        ),
+        own("command_count", command_count, &[("COMMAND COUNT", SUCCESS)]),
+        steps("command_errors", vec![cmd("COMMAND COUNT x").wrong_count(), cmd("COMMAND NOPE").error(), cmd("command nope x").error()]),
+        own("config_get", config_get, &[("CONFIG GET *", SUCCESS), ("CONFIG GET port nope SAVE maxm* maxmemory", SUCCESS)]),
+        // What the reference server says about a name that both know, and which patterns match it
+        steps(
+            "config_get_one",
+            [
+                "maxmemory",
+                "MAXmemory",
+                "maxmemory maxmemory",
+                "maxmemory nope",
+                "maxmemory-policy",
+                "databases",
+                "save",
+                "nope",
+                "nope*",
+                "",
+                "maxmemor?",
+                "MAXMEMOR?",
+                "max[m]emory",
+                "max[M]emory",
+                "max[^M]emory",
+                "max[L-N]emory",
+                "max[N-L]emory",
+                "max[Z-a]emory",
+                "max[\\M]emory",
+                "max[\\m]emory",
+                "max\\Memor?",
+                "max\\memory",
+                "maxmemory\\",
+                "maxmemory\0",
+                "maxmemory\0*",
+                "maxmemor?\0x",
+            ]
+            .map(|names| cmd(&format!("CONFIG GET {names}")).ok(&[]))
+            .into(),
+        ),
+        steps("config_errors", vec![cmd("CONFIG").wrong_count(), cmd("CONFIG GET").wrong_count(), cmd("CONFIG NOPE").error(), cmd("config nope x").error()]),
+        own("time", time, &[("TIME", SUCCESS)]),
+        steps("time_errors", vec![cmd("TIME x").wrong_count()]),
     ]
+}
+
+/// As many as COMMAND lists; that those are the right ones is in the case `command`.
+fn command_count(own: &mut Own) -> Result<(), String> {
+    let conn = own.open(own.trove)?;
+    match (own.reply(conn, "COMMAND COUNT")?.1, own.reply(conn, "COMMAND")?.1) {
+        (RespFrame::Integer(count), RespFrame::Array(Some(commands))) if count > 0 && count as usize == commands.len() => Ok(()),
+        (count, RespFrame::Array(Some(commands))) => Err(format!("COMMAND COUNT is {count:?}, COMMAND lists {}", commands.len())),
+        (_, other) => Err(format!("COMMAND: {other:?}")),
+    }
+}
+
+fn config_get(own: &mut Own) -> Result<(), String> {
+    let conn = own.open(own.trove)?;
+    let clients = fields(own, conn, "INFO clients", &["Clients"], &[])?;
+    let port = own.trove.to_string();
+    let all = [
+        ("appendonly", "yes"),
+        ("databases", "16"),
+        ("maxclients", &clients["maxclients"]),
+        ("maxmemory", "0"),
+        ("maxmemory-policy", "noeviction"),
+        ("port", &port),
+        ("save", ""),
+    ];
+    for (request, names) in [
+        ("CONFIG GET *", &all.map(|(name, _)| name)[..]),
+        // As in Redis, a name without a pattern comes back as it was written.
+        ("CONFIG GET port nope SAVE maxm* maxmemory", &["SAVE", "maxmemory", "maxmemory-policy", "port"]),
+        ("CONFIG GET maxmemory MAXMEMORY MAXmemor?", &["MAXMEMORY", "maxmemory"]),
+        ("CONFIG GET requirepass *pass* *auth*", &[]),
+    ] {
+        let bulk = |item: RespFrame| match item {
+            RespFrame::BulkString(Some(text)) => Ok(String::from_utf8_lossy(&text).into_owned()),
+            other => Err(format!("{request}: {other:?}")),
+        };
+        let items: Vec<String> = match own.reply(conn, request)?.1 {
+            RespFrame::Array(Some(items)) if own.version == 2 => items.into_iter().map(|item| bulk(*item)).collect::<Result<_, _>>()?,
+            RespFrame::Map(Some(pairs)) if own.version == 3 => pairs.into_iter().flat_map(|(name, value)| [bulk(*name), bulk(*value)]).collect::<Result<_, _>>()?,
+            other => return Err(format!("{request}: {other:?}")),
+        };
+        let mut pairs: Vec<(&str, &str)> = items.chunks(2).map(|pair| (&pair[0][..], pair.get(1).map_or("(missing)", |value| value))).collect();
+        pairs.sort();
+        let want: Vec<(&str, &str)> = names.iter().map(|name| (*name, all.iter().find(|(known, _)| known.eq_ignore_ascii_case(name)).expect("known").1)).collect();
+        if pairs != want {
+            return Err(format!("{request}: {pairs:?} and not {want:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// Between the times at which the request was sent and answered
+fn time(own: &mut Own) -> Result<(), String> {
+    let conn = own.open(own.trove)?;
+    let sent = now();
+    let reply = own.reply(conn, "TIME")?.1;
+    let received = now();
+    let RespFrame::Array(Some(parts)) = &reply else { return Err(format!("TIME: {reply:?}")) };
+    let numbers: Vec<u64> = parts.iter().filter_map(|part| match &**part {
+        RespFrame::BulkString(Some(text)) => std::str::from_utf8(text).ok()?.parse().ok(),
+        _ => None,
+    }).collect();
+    match numbers[..] {
+        [seconds, micros] if parts.len() == 2 && micros < 1_000_000 && (sent..=received).contains(&(seconds * 1000 + micros / 1000)) => Ok(()),
+        _ => Err(format!("TIME: {reply:?}, asked between {sent} and {received}")),
+    }
 }
 
 /// The sections of INFO and their fields, without those of `Keyspace`

@@ -12,7 +12,7 @@ use std::time::Instant;
 use crate::eviction::{EvictionConfig, EvictionPolicy};
 use crate::expiry::Deadline;
 use crate::journal::{Appended, Batch, BatchEntry, Journal, JournalError};
-use crate::value::{TroveValue, ValueType};
+use crate::value::TroveValue;
 
 /// Database index (0-15)
 pub type DbIndex = u8;
@@ -180,13 +180,14 @@ impl Database {
         self.data.write().remove(key)
     }
 
-    /// Examine about `count` keys and return the live ones that match the pattern and the type,
-    /// plus the next cursor. The pattern `*` is no pattern.
+    /// Examine about `count` keys and return those that match the pattern and that `keep` accepts,
+    /// plus the next cursor. The pattern `*` is no pattern. Expired keys are left to `keep`, which
+    /// sees only keys that match.
     ///
     /// The walk goes from the last position down to 0. Removing a key moves the last key
     /// into its place, and new keys go to the end, so a key that exists for the whole
     /// scan is never moved out of the part that is still to be visited.
-    pub fn scan(&self, cursor: u64, pattern: Option<&[u8]>, kind: Option<ValueType>, count: usize, now: u64) -> (u64, Vec<Bytes>) {
+    pub fn scan(&self, cursor: u64, pattern: Option<&[u8]>, count: usize, mut keep: impl FnMut(&KeyEntry) -> bool) -> (u64, Vec<Bytes>) {
         let pattern = pattern.filter(|p| *p != b"*");
         let data = self.data.read();
         let end = match cursor {
@@ -197,11 +198,7 @@ impl Database {
         let keys = (start..end)
             .rev()
             .filter_map(|i| data.keys.get_index(i))
-            .filter(|(key, entry)| {
-                !entry.is_expired(now)
-                    && kind.is_none_or(|k| entry.value.value_type() == k)
-                    && pattern.is_none_or(|p| glob_match(key, p))
-            })
+            .filter(|(key, entry)| pattern.is_none_or(|p| glob_match(key, p)) && keep(entry))
             .map(|(key, _)| key.clone())
             .collect();
         (start as u64, keys)
@@ -294,6 +291,15 @@ impl Database {
 
 /// Redis glob matching on raw bytes: `*`, `?`, `[a-z]`, `[^a]` and `\` escapes
 pub fn glob_match(text: &[u8], pattern: &[u8]) -> bool {
+    matches(text, pattern, |byte| byte)
+}
+
+/// The same in any case
+pub fn glob_match_nocase(text: &[u8], pattern: &[u8]) -> bool {
+    matches(text, pattern, |byte| byte.to_ascii_lowercase())
+}
+
+fn matches(text: &[u8], pattern: &[u8], fold: fn(u8) -> u8) -> bool {
     // As in Redis, empty text matches only the empty pattern, not even `*`.
     if text.is_empty() {
         return pattern.is_empty();
@@ -315,11 +321,11 @@ pub fn glob_match(text: &[u8], pattern: &[u8]) -> bool {
             }
             Some(b'?') => Some(1),
             Some(b'[') => {
-                let (matched, used) = match_class(&pattern[p..], text[t]);
+                let (matched, used) = match_class(&pattern[p..], text[t], fold);
                 matched.then_some(used)
             }
-            Some(b'\\') if p + 1 < pattern.len() => (pattern[p + 1] == text[t]).then_some(2),
-            Some(c) => (*c == text[t]).then_some(1),
+            Some(b'\\') if p + 1 < pattern.len() => (fold(pattern[p + 1]) == fold(text[t])).then_some(2),
+            Some(c) => (fold(*c) == fold(text[t])).then_some(1),
             None => None,
         };
         match (step, star) {
@@ -340,7 +346,7 @@ pub fn glob_match(text: &[u8], pattern: &[u8]) -> bool {
 }
 
 /// Match one byte against a `[...]` class; returns the result and the class length
-fn match_class(pattern: &[u8], byte: u8) -> (bool, usize) {
+fn match_class(pattern: &[u8], byte: u8, fold: fn(u8) -> u8) -> (bool, usize) {
     let mut i = 1;
     let negate = pattern.get(i) == Some(&b'^');
     if negate {
@@ -349,15 +355,18 @@ fn match_class(pattern: &[u8], byte: u8) -> (bool, usize) {
     let mut matched = false;
     while i < pattern.len() && pattern[i] != b']' {
         if pattern[i] == b'\\' && i + 1 < pattern.len() {
+            // As in Redis, an escaped one counts only in its own case.
             matched |= pattern[i + 1] == byte;
             i += 2;
         } else if i + 2 < pattern.len() && pattern[i + 1] == b'-' {
             // As in Redis, chars are signed, so a bound of 0x80 or more is below 'a'.
+            // It puts them in order before it folds them.
             let (a, b) = (pattern[i] as i8, pattern[i + 2] as i8);
-            matched |= (a.min(b)..=a.max(b)).contains(&(byte as i8));
+            let fold = |byte: i8| fold(byte as u8) as i8;
+            matched |= (fold(a.min(b))..=fold(a.max(b))).contains(&fold(byte as i8));
             i += 3;
         } else {
-            matched |= pattern[i] == byte;
+            matched |= fold(pattern[i]) == fold(byte);
             i += 1;
         }
     }
@@ -543,7 +552,7 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         let (mut cursor, mut round) = (0, 0);
         loop {
-            let (next, keys) = db.scan(cursor, Some(b"stay*"), None, 7, 0);
+            let (next, keys) = db.scan(cursor, Some(b"stay*"), 7, |_| true);
             seen.extend(keys);
             for i in 0..4 {
                 db.delete(format!("gone{}", round * 4 + i).as_bytes());
@@ -622,6 +631,11 @@ mod tests {
         assert!(glob_match(b"\xff", b"[a-\xff]"));
         assert!(!glob_match(b"", b"**") && !glob_match(b"", b"*") && glob_match(b"", b""));
         assert!(!glob_match(&[b'a'; 5000], "a*".repeat(50).as_bytes().iter().copied().chain(*b"b").collect::<Vec<_>>().as_slice()));
+        // Measured on 7.2.17 with CONFIG GET: in any case, but not a range from Z to a, nor an escaped byte in brackets
+        for (pattern, found) in [("MEM*", true), ("[M]EM", true), ("[L-N]em", true), ("[^M]em", false), ("\\Mem", true), ("[Z-a]em", false), ("[\\M]em", false), ("[\\m]em", true)] {
+            assert_eq!(glob_match_nocase(b"mem", pattern.as_bytes()), found, "{pattern}");
+        }
+        assert!(!glob_match(b"mem", b"MEM"));
         // Measured on 7.2.17: at most 1,000 stars, without one at the end and repeated ones
         for (part, end, count) in [("*a", "", 1000), ("*a", "*", 1000), ("**a", "", 1000), ("a*", "", 1001), ("a*", "a", 1000)] {
             let found = |count| matches(&"a".repeat(3000), &[&part.repeat(count), end].concat());

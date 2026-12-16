@@ -385,6 +385,22 @@ fn replies_of_command_without_order_and_unsupported_commands() {
     let named = || Reply::Array(vec![info("client", true, true), Reply::Null, info("set", true, true)]);
     check("COMMAND INFO client acl set", named(), theirs()).unwrap();
     check("COMMAND INFO client acl set", ours(), theirs()).unwrap_err();
+    let in_order = |infos: [Reply; 3]| check("COMMAND INFO client acl set", Reply::Array(infos.into()), theirs());
+    in_order([info("set", true, true), Reply::Null, info("client", true, true)]).unwrap_err();
+    in_order([Reply::Null, info("client", true, true), info("set", true, true)]).unwrap_err();
+    // Null only for what is not supported
+    in_order([info("client", true, true), Reply::Null, Reply::Null]).unwrap_err();
+    in_order([info("client", true, true), info("acl", true, true), info("set", true, true)]).unwrap_err();
+    // The position of the first, the last key and the step, and the key specifications
+    for part in [3, 4, 5, 8] {
+        let Reply::Array(mut parts) = info("set", true, true) else { panic!() };
+        match &mut parts[part] {
+            Reply::Int(position) => *position += 1,
+            Reply::Set(specs) => specs.clear(),
+            other => panic!("{other:?}"),
+        }
+        in_order([info("client", true, true), Reply::Null, Reply::Array(parts)]).unwrap_err();
+    }
     // What Trove has too much or too little
     check("COMMAND", Reply::Array(vec![info("set", true, true)]), theirs()).unwrap_err();
     check("COMMAND", theirs(), theirs()).unwrap_err();

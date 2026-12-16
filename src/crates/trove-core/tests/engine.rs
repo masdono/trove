@@ -53,7 +53,11 @@ fn copy_files(from: &Path, to: &Path) {
 }
 
 fn server_with(config: EngineConfig) -> Server {
-    let dir = tempfile::tempdir().unwrap();
+    server_in(tempfile::tempdir().unwrap(), config)
+}
+
+/// With the data of this journal folder
+fn server_in(dir: tempfile::TempDir, config: EngineConfig) -> Server {
     let now = Arc::new(AtomicU64::new(NOW));
     let time = now.clone();
     let keyspace = keyspace(dir.path());
@@ -343,7 +347,7 @@ async fn largest_lcs_table() {
     check(&s.engine, c, &[("MSET two ab three xab four xxab", "+OK"), ("LCS two three", "$2\r\nab"), ("LCS two four", TOO_LARGE), ("LCS three three LEN", TOO_LARGE)]);
 }
 
-/// As in Redis, only commands that answer with the value count.
+/// As in Redis, only commands that answer with the value count, and SCAN with TYPE.
 #[tokio::test]
 async fn hits_and_misses() {
     let s = server();
@@ -360,6 +364,23 @@ async fn hits_and_misses() {
         run(&s.engine, c, line);
         assert_eq!(count(), (before.0 + hits, before.1 + misses), "{line}");
     }
+
+    // With TYPE, SCAN looks up each key it examines that matches the pattern, whatever its type.
+    check(&s.engine, c, &[("FLUSHALL", "+OK"), ("MSET a1 1 a2 1 b1 1", "+OK"), ("SET ax 1 PX 1", "+OK"), ("SET bx 1 PX 1", "+OK")]);
+    s.now.store(NOW + 2, Ordering::SeqCst);
+    for (options, hits, misses) in [
+        ("", 0, 0), (" MATCH a*", 0, 0), (" TYPE string", 3, 2), (" TYPE list", 3, 2), (" TYPE nope", 3, 2), (" MATCH * TYPE string", 3, 2),
+        (" MATCH a* TYPE string", 2, 1), (" TYPE nope MATCH a*", 2, 1), (" MATCH none TYPE string", 0, 0), (" COUNT 100 TYPE string", 3, 2),
+    ] {
+        let count = || (s.engine.stats().keyspace_hits.load(Ordering::Relaxed), s.engine.stats().keyspace_misses.load(Ordering::Relaxed));
+        let before = count();
+        scan(&s.engine, c, "0", options);
+        assert_eq!(count(), (before.0 + hits, before.1 + misses), "SCAN 0{options}");
+    }
+    // Only the keys of this step: the last two, which have expired
+    let before = s.engine.stats().keyspace_misses.load(Ordering::Relaxed);
+    scan(&s.engine, c, "0", " COUNT 2 TYPE string");
+    assert_eq!(s.engine.stats().keyspace_misses.load(Ordering::Relaxed), before + 2);
 }
 
 #[tokio::test]
@@ -558,19 +579,29 @@ async fn scan_while_keys_come_and_go() {
             let c = &mut s.engine.connect();
             for i in 0..300 {
                 check(&s.engine, c, &[(&format!("MSET old{i} 1 stay{i} 1 early{i} 1"), "+OK")]);
+                // Expire one after the other while the scan runs
+                if i % 3 == 0 {
+                    check(&s.engine, c, &[(&format!("SET short{i} 1 PX {}", 1 + i * 3), "+OK")]);
+                }
             }
             let mut others: VecDeque<String> = (0..300).flat_map(|i| [format!("old{i}"), format!("early{i}")]).collect();
             let (mut cursor, mut found, mut calls) = ("0".to_string(), BTreeSet::new(), 0);
             loop {
                 let (next, keys) = scan(&s.engine, c, &cursor, options);
                 assert!(keys.len() <= count);
+                let now = s.now.load(Ordering::SeqCst);
+                let expired = |key: &String| key.strip_prefix("short").is_some_and(|i| NOW + 1 + i.parse::<u64>().unwrap() * 3 < now);
+                assert!(!keys.iter().any(expired), "an expired key");
                 found.extend(keys);
                 calls += 1;
-                assert!(calls <= 900 / count + 1, "{options} does not end");
+                assert!(calls <= 1000 / count + 1, "{options} does not end");
                 if next == "0" {
                     break;
                 }
                 cursor = next;
+                // In this order the next call still finds the keys that have just expired.
+                s.engine.sweep();
+                s.now.fetch_add(count as u64, Ordering::SeqCst);
                 for i in 0..adds {
                     let key = format!("new{calls}_{i}");
                     check(&s.engine, c, &[(&format!("SET {key} 1"), "+OK")]);
@@ -585,6 +616,7 @@ async fn scan_while_keys_come_and_go() {
                 }
             }
             assert_eq!(stay.difference(&found).count(), 0, "{options} with {adds} added and {deletes} deleted");
+            assert!(calls == 1 || s.engine.stats().expired_keys.load(Ordering::Relaxed) > 0);
         }
     }
 }
@@ -613,21 +645,134 @@ async fn scan_goes_on_without_matches() {
     }
 }
 
+const OOM: &str = "-OOM command not allowed when used memory > 'maxmemory'.";
+
+/// `used_memory` of INFO
+fn used_memory(engine: &Engine, session: &mut Session) -> usize {
+    let info = ask(engine, session, "INFO memory");
+    info.lines().find_map(|line| line.strip_prefix("used_memory:")).unwrap().parse().unwrap()
+}
+
+/// A server whose limit is exactly what one key with a name of one byte and a small number needs
+fn server_for_one_key() -> Server {
+    let s = server();
+    let c = &mut s.engine.connect();
+    check(&s.engine, c, &[("SET a 1", "+OK")]);
+    let max_memory = used_memory(&s.engine, c);
+    assert!(max_memory > 0);
+    server_with(EngineConfig { max_memory, ..config(None) })
+}
+
 #[tokio::test]
 async fn memory_limit() {
-    const OOM: &str = "-OOM command not allowed when used memory > 'maxmemory'.";
-    // One key of one byte with a number: 1 + 40 + 64
-    let s = server_with(EngineConfig { max_memory: 105, ..config(None) });
+    let s = server_for_one_key();
     let c = &mut s.engine.connect();
     check(&s.engine, c, &[
         ("SET a 1", "+OK"),
         ("SET b 1", "+OK"), // exactly at the limit is allowed
         ("SET c 1", OOM),
         ("MSET c 1", OOM),
+        ("SET c 1 BAD", OOM),
+        ("SET c", "-ERR wrong number of arguments for 'set' command"),
         ("GET a", "$1\r\n1"),
-        ("DEL a", ":1"),
+        ("RENAME a longer", "+OK"),
+        ("GET longer", "$1\r\n1"),
+        ("DEL b", ":1"),
+        ("SET c 1", OOM), // the longer name alone is too much
+        ("DEL longer", ":1"),
         ("SET c 1", "+OK"),
+        ("GET c", "$1\r\n1"),
     ]);
+}
+
+#[tokio::test]
+async fn an_expired_key_counts_against_the_limit_until_the_sweep() {
+    let s = server_for_one_key();
+    let c = &mut s.engine.connect();
+    check(&s.engine, c, &[("SET a 1 PX 10", "+OK"), ("SET b 1", "+OK")]);
+    s.now.store(NOW + 11, Ordering::SeqCst);
+    check(&s.engine, c, &[("GET a", "$-1"), ("SET c 1", OOM)]);
+    s.engine.sweep();
+    check(&s.engine, c, &[("SET c 1", "+OK")]);
+}
+
+/// Numbers are stored in a compact form, but only if they are written as they would be printed.
+#[tokio::test]
+async fn numbers_are_the_same_after_a_restart() {
+    let values = ["7", "007", "+5", "-0"];
+    let state = |s: &Server| {
+        let c = &mut s.engine.connect();
+        let replies: Vec<String> = (0..values.len()).flat_map(|i| [format!("GET {i}"), format!("STRLEN {i}")]).map(|line| ask(&s.engine, c, &line)).collect();
+        (replies, used_memory(&s.engine, c))
+    };
+    let s = server();
+    let c = &mut s.engine.connect();
+    for (i, value) in values.iter().enumerate() {
+        check(&s.engine, c, &[(&format!("SET {i} {value}"), "+OK")]);
+    }
+    let before = state(&s);
+    let expected: Vec<String> = values.iter().flat_map(|value| [bulk(value), format!(":{}\r\n", value.len())]).collect();
+    assert_eq!(before.0, expected);
+    assert!(before.1 > 0);
+    s.engine.journal().wait_durable(s.engine.journal().position()).await.unwrap();
+    let copy = tempfile::tempdir().unwrap();
+    copy_files(s.dir.path(), copy.path());
+    assert_eq!(state(&server_in(copy, config(None))), before);
+}
+
+/// Compared with the reference server only in tests that need Docker
+#[tokio::test]
+async fn command_shows_only_what_is_supported() {
+    let s = server();
+    let c = &mut s.engine.connect();
+    let mut list = |line: &str| match run(&s.engine, c, line).reply {
+        Some(Reply::Array(items)) => items,
+        other => panic!("{line}: {other:?}"),
+    };
+    let name = |info: &Reply| match if let Reply::Shared(info) = info { info } else { info } {
+        Reply::Array(parts) => match (&parts[0], &parts[9]) {
+            (Reply::Bulk(name), Reply::Array(subs) | Reply::Set(subs)) => (String::from_utf8(name.to_vec()).unwrap(), subs.clone()),
+            other => panic!("{other:?}"),
+        },
+        Reply::Null => ("(null)".into(), Vec::new()),
+        other => panic!("{other:?}"),
+    };
+    let names = |infos: &[Reply]| infos.iter().map(|info| name(info).0).collect::<Vec<_>>();
+    let all = list("COMMAND");
+    assert!(["get", "client", "command", "config"].iter().all(|want| names(&all).iter().any(|name| name == want)));
+    assert!(!names(&all).iter().any(|name| name == "acl" || name == "lpush"));
+    assert_eq!(list("COMMAND INFO"), all);
+    let some = list("COMMAND INFO client acl Config|Get config|set NOPE client");
+    assert_eq!(names(&some), ["client", "(null)", "config|get", "(null)", "(null)", "client"]);
+    assert!(matches!(some[..], [Reply::Shared(a), .., Reply::Shared(b)] if std::ptr::eq(a, b)), "a name given often needs little memory");
+    assert_eq!(names(&name(&some[0]).1), ["client|getname", "client|id", "client|setinfo", "client|setname"]);
+    check(&s.engine, c, &[("COMMAND COUNT", &format!(":{}", all.len())), ("COMMAND DOCS acl config|set nope", "*0")]);
+    let docs = ask(&s.engine, c, "COMMAND DOCS config");
+    assert!(docs.contains("config|get") && !docs.contains("config|set"), "{docs}");
+}
+
+#[tokio::test]
+async fn config_get() {
+    let s = server_with(EngineConfig { max_memory: 1 << 40, port: 7000, max_clients: 5, ..config(Some("made-up")) });
+    let c = &mut s.engine.connect();
+    check(&s.engine, c, &[
+        ("CONFIG GET port", NOAUTH),
+        ("AUTH made-up", "+OK"),
+        ("CONFIG GET port maxclients MaxMemory", "*6\r\n$4\r\nport\r\n$4\r\n7000\r\n$10\r\nmaxclients\r\n$1\r\n5\r\n$9\r\nMaxMemory\r\n$13\r\n1099511627776"),
+        ("CONFIG GET requirepass", "*0"),
+        ("CONFIG GET *pass* *auth* *sha*", "*0"),
+    ]);
+    let all = ask(&s.engine, c, "CONFIG GET *");
+    let hash: String = Sha256::digest("made-up").iter().map(|byte| format!("{byte:02x}")).collect();
+    assert!(all.starts_with("*14\r\n") && !all.contains("made-up") && !all.contains(&hash), "{all}");
+}
+
+#[tokio::test]
+async fn time() {
+    let s = server();
+    let c = &mut s.engine.connect();
+    s.now.store(1_700_000_000_042, Ordering::SeqCst);
+    check(&s.engine, c, &[("TIME", "*2\r\n$10\r\n1700000000\r\n$5\r\n42000")]);
 }
 
 #[tokio::test]

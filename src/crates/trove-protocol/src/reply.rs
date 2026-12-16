@@ -20,6 +20,8 @@ pub enum Reply {
     Array(Vec<Reply>),
     Set(Vec<Reply>),
     Map(Vec<(Reply, Reply)>),
+    /// One that never changes, copied only when its turn to be written comes
+    Shared(&'static Reply),
 }
 
 impl Reply {
@@ -31,6 +33,9 @@ impl Reply {
     }
 
     fn count(&self, version: RespVersion, stop: usize, len: &mut Counter) {
+        if let Reply::Shared(reply) = self {
+            return reply.count(version, stop, len);
+        }
         self.write_head(version, len);
         match self {
             Reply::Status(text) => len.0 += text.len() + 2,
@@ -56,6 +61,7 @@ impl Reply {
                     value.count(version, stop, len);
                 }
             }
+            Reply::Shared(_) => unreachable!("counted above"),
         }
     }
 
@@ -75,6 +81,7 @@ impl Reply {
             Reply::Array(items) | Reply::Set(items) => write!(out, "*{}\r\n", items.len()),
             Reply::Map(pairs) if v3 => write!(out, "%{}\r\n", pairs.len()),
             Reply::Map(pairs) => write!(out, "*{}\r\n", pairs.len() * 2),
+            Reply::Shared(reply) => return reply.write_head(version, out),
         }
         .expect("writing to memory does not fail")
     }
@@ -116,6 +123,7 @@ impl ReplyWriter {
         while out.len() < max {
             let Some(work) = self.stack.pop() else { return true };
             match work {
+                Work::One(Reply::Shared(reply)) => self.stack.push(Work::One(reply.clone())),
                 Work::One(reply) => {
                     reply.write_head(self.version, out);
                     match reply {
@@ -125,6 +133,7 @@ impl ReplyWriter {
                         Reply::Int(_) | Reply::Null | Reply::NullArray => {}
                         Reply::Array(items) | Reply::Set(items) => self.stack.push(Work::List(items.into_iter())),
                         Reply::Map(pairs) => self.stack.push(Work::Pairs(pairs.into_iter())),
+                        Reply::Shared(_) => unreachable!("has an arm of its own"),
                     }
                 }
                 Work::List(mut items) => {

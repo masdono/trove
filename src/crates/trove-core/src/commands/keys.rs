@@ -4,7 +4,7 @@ use bytes::Bytes;
 use std::collections::HashSet;
 use std::ops::Range;
 use trove_protocol::Reply;
-use trove_storage::{BatchEntry, KeyEntry, ValueType};
+use trove_storage::{BatchEntry, KeyEntry};
 
 use super::strings::Time;
 use super::{database_number, error, head, integer_or_error, is, syntax_error, Ctx};
@@ -185,7 +185,7 @@ pub fn move_(ctx: &mut Ctx<'_>, args: &[Bytes]) -> Result<Reply, Reply> {
 }
 
 pub fn keys(ctx: &mut Ctx<'_>, args: &[Bytes]) -> Result<Reply, Reply> {
-    Ok(key_list(ctx.db().scan(0, Some(&args[1]), None, usize::MAX, ctx.now).1))
+    Ok(key_list(ctx.db().scan(0, Some(&args[1]), usize::MAX, |entry| !entry.is_expired(ctx.now)).1))
 }
 
 fn key_list(keys: Vec<Bytes>) -> Reply {
@@ -210,13 +210,14 @@ pub fn scan(ctx: &mut Ctx<'_>, args: &[Bytes]) -> Result<Reply, Reply> {
             return Err(syntax_error());
         }
     }
-    use ValueType::*;
-    let known = kind.map(|name| [String, List, Set, SortedSet, Hash, Stream].into_iter().find(|kind| is(name, kind.as_str())));
-    let (next, mut keys) = ctx.db().scan(cursor, pattern, known.flatten(), count as usize, ctx.now);
-    // No key has a type with another name, but as in Redis the scan goes on.
-    if known == Some(None) {
-        keys.clear();
-    }
+    let (next, keys) = ctx.db().scan(cursor, pattern, count as usize, |entry| {
+        let live = !entry.is_expired(ctx.now);
+        // As in Redis, only TYPE looks the keys up. An unknown one fits no key, but the scan goes on.
+        if kind.is_some() {
+            ctx.count_lookup(live);
+        }
+        live && kind.is_none_or(|name| is(name, entry.value.value_type().as_str()))
+    });
     Ok(Reply::Array(vec![Reply::Bulk(next.to_string().into()), key_list(keys)]))
 }
 

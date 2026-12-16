@@ -79,16 +79,16 @@ CLUSTER SETSLOT,planned,F014,Engine,standalone,refused
 CLUSTER SHARDS,planned,F014,Engine,standalone,refused
 CLUSTER SLAVES,planned,F014,Engine,standalone,refused
 CLUSTER SLOTS,planned,F014,Engine,standalone,refused
-COMMAND,planned,F001,Platform,standalone,refused
-COMMAND COUNT,planned,F001,Platform,standalone,refused
-COMMAND DOCS,planned,F001,Platform,standalone,refused
+COMMAND,supported,F001,Platform,standalone,command;command_errors
+COMMAND COUNT,supported,F001,Platform,standalone,command_count;command_errors
+COMMAND DOCS,supported,F001,Platform,standalone,command
 COMMAND GETKEYS,planned,F001,Platform,standalone,refused
 COMMAND GETKEYSANDFLAGS,planned,F001,Platform,standalone,refused
 COMMAND HELP,planned,F001,Platform,standalone,refused
-COMMAND INFO,planned,F001,Platform,standalone,refused
+COMMAND INFO,supported,F001,Platform,standalone,command
 COMMAND LIST,planned,F001,Platform,standalone,refused
-CONFIG,planned,F014,Engine,standalone,refused
-CONFIG GET,planned,F014,Engine,standalone,refused
+CONFIG,supported,F014,Engine,standalone,config_errors
+CONFIG GET,supported,F014,Engine,standalone,config_get;config_get_one;config_errors
 CONFIG HELP,planned,F014,Engine,standalone,refused
 CONFIG RESETSTAT,planned,F014,Engine,standalone,refused
 CONFIG REWRITE,planned,F014,Engine,standalone,refused
@@ -302,7 +302,7 @@ SUNIONSTORE,planned,F010,Engine,standalone,refused
 SUNSUBSCRIBE,planned,F017,Engine,standalone,refused
 SWAPDB,planned,F009,Engine,standalone,refused
 SYNC,planned,F035,Consensus,standalone,refused
-TIME,planned,F014,Engine,standalone,refused
+TIME,supported,F014,Engine,standalone,time;time_errors
 TOUCH,supported,F009,Engine,standalone,exists;keys_on_expired;keys_binary
 TTL,supported,F027,Engine,standalone,ttl;binary
 TYPE,supported,F009,Engine,standalone,exists;keys_on_expired;keys_binary

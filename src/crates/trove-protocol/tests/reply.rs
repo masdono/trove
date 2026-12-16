@@ -52,7 +52,9 @@ fn every_kind() {
             b"*4\r\n*4\r\n$1\r\nk\r\n*3\r\n:-5\r\n$-1\r\n*0\r\n*1\r\n*-1\r\n*0\r\n$4\r\nabcd\r\n-ERR x\r\n$39\r\na value that is longer than seven bytes\r\n",
             b"*4\r\n%2\r\n$1\r\nk\r\n~3\r\n:-5\r\n_\r\n*0\r\n*1\r\n_\r\n%0\r\n=8\r\ntxt:abcd\r\n-ERR x\r\n$39\r\na value that is longer than seven bytes\r\n"),
     ];
-    for (reply, resp2, resp3) in cases {
+    // Shared, each is written as it is by itself.
+    let shared = cases.clone().into_iter().map(|(reply, resp2, resp3)| (Reply::Shared(Box::leak(Box::new(reply))), resp2, resp3));
+    for (reply, resp2, resp3) in cases.clone().into_iter().chain(shared) {
         for (version, expected) in [(V2, resp2), (V3, resp3)] {
             for max in [1, 7, 65_536] {
                 let sent = write(&reply, version, max);
