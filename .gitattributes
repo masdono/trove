@@ -1,0 +1,2 @@
+# Recorded files keep their bytes, also on Windows
+src/contract/* -text

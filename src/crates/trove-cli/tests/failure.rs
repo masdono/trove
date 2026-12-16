@@ -76,9 +76,13 @@ async fn a_held_sync_fails() {
     let (mut client, _) = server.serve(b"SET a 1\r\nPING\r\n");
     wait_for_hit(&server.data(), "sync=hold").await;
     server.waiting(1).await;
+    let (mut reader, _) = server.serve(b"GET a\r\nPING\r\n");
+    server.waiting(2).await;
     expect_nothing(&mut client).await;
+    expect_nothing(&mut reader).await;
     fault(&server.data(), "sync=eio");
     expect_end(&mut client).await;
+    expect_end(&mut reader).await;
     assert_eq!(server.end().await.0, 1);
 }
 

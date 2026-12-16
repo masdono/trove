@@ -1,7 +1,30 @@
-version: '3.8'
+name: trove
 
 services:
+  trove:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    # Only this machine can reach the port.
+    ports:
+      - "127.0.0.1:6379:6379"
+    environment:
+      TROVE_SERVER__BIND_ADDRESS: "0.0.0.0:6379"
+      # For development only: other containers in the same Compose network can reach the server without a password.
+      # docker-compose.password.yml sets a password file instead; README.md shows how to use it.
+      TROVE_SECURITY__ALLOW_UNAUTHENTICATED: "true"
+    volumes:
+      - trove_data:/var/lib/trove
+    healthcheck:
+      test: ["CMD", "trove-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    stop_grace_period: 30s
+
+  # Planned: the server does not use PostgreSQL or the console yet.
   postgres:
+    profiles: [planned]
     image: postgres:16-alpine
     environment:
       POSTGRES_DB: trove
@@ -17,38 +40,8 @@ services:
       timeout: 5s
       retries: 5
 
-  trove:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile
-    ports:
-      - "6379:6379"
-      - "8080:8080"
-      - "9090:9090"
-    environment:
-      - TROVE_SERVER__DATA_DIRECTORY=/data
-      - TROVE_SERVER__BIND_ADDRESS=0.0.0.0:6379
-      - TROVE_SERVER__MANAGEMENT_BIND=0.0.0.0:8080
-      - TROVE_SERVER__PROBE_BIND=0.0.0.0:9090
-      - TROVE_DATABASE__PROVIDER=postgresql
-      - TROVE_DATABASE__CONNECTION_STRING=postgresql://trove:trove@postgres/trove
-      - TROVE_CLUSTER__NAME=trove
-      - TROVE_CLUSTER__AUTO_JOIN=true
-      - TROVE_SECURITY__TLS__ENABLED=false
-      - TROVE_SECURITY__AUTH__ENABLED=false
-      - RUST_LOG=info
-    volumes:
-      - trove_data:/data
-    depends_on:
-      postgres:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "trove-cli", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 3
-
   console:
+    profiles: [planned]
     build:
       context: ../console
       dockerfile: Dockerfile

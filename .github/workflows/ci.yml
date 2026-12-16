@@ -1,0 +1,22 @@
+name: CI
+
+on: push
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04 # Has Docker, and the C and C++ compilers that trove-core and mlua need
+    timeout-minutes: 60
+    env:
+      # Debug information and incremental builds would fill the disk.
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+      - run: src/scripts/check-names.sh
+      # The same version as in src/docker/Dockerfile
+      - run: rustup toolchain install 1.96 --profile minimal && rustup default 1.96
+      - run: src/scripts/test-all.sh

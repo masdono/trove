@@ -24,7 +24,12 @@ impl Redis {
     /// Panics when the container does not start or answer within 30 seconds
     pub fn start(password: Option<&str>) -> Redis {
         let mut run = Command::new("docker");
-        run.args(["run", "-d", "--rm", "-p", "127.0.0.1::6379", IMAGE, "--save", "", "--appendonly", "no"]);
+        run.args(["run", "-d", "--rm", "-p", "127.0.0.1::6379"]);
+        // A test that is killed leaves its container running; `test-all.sh` finds it by this label.
+        if let Ok(label) = std::env::var("ORACLE_LABEL") {
+            run.args(["--label", &label]);
+        }
+        run.args([IMAGE, "--save", "", "--appendonly", "no"]);
         if let Some(password) = password {
             run.args(["--requirepass", password]);
         }

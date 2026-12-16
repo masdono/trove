@@ -82,6 +82,7 @@ impl Server {
 
     /// `start` without accepting connections, so that a caller can prepare to stop it before the first one
     pub fn open(settings: Settings) -> Result<Self> {
+        trove_core::metadata::all(); // Read now, so that a broken list stops the start and not the first command
         let password_sha256 = settings.password_sha256()?;
         let open_files = raise_fd_limit();
         let directory = settings.data_directory.join("journal");
