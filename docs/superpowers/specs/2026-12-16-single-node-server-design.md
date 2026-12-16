@@ -226,6 +226,14 @@ commands line by line from stdin. The password comes from `TROVE_CLI_PASSWORD` o
 AUTH, are refused as arguments, without repeating them, because other users of the machine can see arguments. The refusal cannot undo that,
 so `--help` and README name the safe ways: the file, the variable, or the command on stdin.
 
+It differs from `redis-cli` 7.2.17 in these points, accepted by the user on 2026-12-16:
+- If SELECT fails and stdin is a file or pipe, the client stops with exit code 1 and does not run the next line, which would otherwise work on the previous database. Typed at a terminal it only shows the error.
+- If the database of `-n` or the login from the file or variable fails, it runs nothing and exits with 1. `redis-cli` warns and runs the command anyway.
+- Unbalanced quotes on stdin are reported, and the exit code is 1 instead of 0.
+- After HELLO with AUTH it prints `OK` instead of the map, and of login errors only known texts, so that no server can make it print the password.
+- No prompt, history, `help`, `clear`, `connect`, `restart`, `?`, `:set` or repeat count (`3 ping`); no hiding of a password typed at a terminal; no reconnect.
+- Small things: a NUL byte in a line, an empty password variable, `--` ends the options, and doubles are printed as numbers (`1.0` as `1`). No command of this step returns a double; the first one that does must print the server's text.
+
 ## Docker and README
 
 - The image holds both programs, runs as the user `trove` and starts without arguments; the old `CMD ["start"]` goes. The build copies `contract/`.
