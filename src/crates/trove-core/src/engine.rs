@@ -23,7 +23,6 @@ pub struct EngineConfig {
     pub max_memory: usize,
     pub max_clients: usize,
     pub port: u16,
-    pub config_file: String,
     /// 512 MiB; only tests lower it
     pub max_value: usize,
 }
@@ -264,7 +263,7 @@ mod tests {
         fault(dir.path(), "sync=hold");
         let journal = Journal::new(JournalConfig { directory: dir.path().to_path_buf(), ..Default::default() }).unwrap();
         let keyspace = Keyspace::new(Default::default(), Arc::new(journal)).unwrap();
-        let config = EngineConfig { password_sha256: None, max_memory: 0, max_clients: 1, port: 0, config_file: String::new(), max_value: 512 << 20 };
+        let config = EngineConfig { password_sha256: None, max_memory: 0, max_clients: 1, port: 0, max_value: 512 << 20 };
         let engine = Engine::new(keyspace, config, Arc::new(|| 1));
         let _release = Release(dir.path());
         let session = &mut engine.connect();

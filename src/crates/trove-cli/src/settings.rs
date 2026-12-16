@@ -48,8 +48,6 @@ impl std::fmt::Debug for PasswordHash {
 
 #[derive(Debug, Clone)]
 pub struct Settings {
-    /// The file these settings come from, as an absolute path
-    pub config_file: Option<PathBuf>,
     pub bind_address: SocketAddr,
     pub data_directory: PathBuf,
     pub password_file: Option<PathBuf>,
@@ -71,7 +69,6 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            config_file: None,
             bind_address: SocketAddr::from(([127, 0, 0, 1], 6379)),
             data_directory: "/var/lib/trove".into(),
             password_file: None,
@@ -92,7 +89,6 @@ impl Settings {
         let mut settings = Self::default();
         if let Some(path) = &flags.config {
             settings.read_file(path).with_context(|| format!("settings file {}", path.display()))?;
-            settings.config_file = Some(std::path::absolute(path)?);
         }
         for (name, value) in env {
             let name = name.to_string_lossy();

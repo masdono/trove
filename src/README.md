@@ -8,6 +8,9 @@ confirms a change only after it is on disk. Read the [limits](#limits) before yo
 ## Quick start
 
 Needs Rust 1.89 or later, a C compiler, and Linux on x86-64. All commands on this page run in the folder `src`.
+On other processors the build stops with an error, because INCRBYFLOAT needs the 80-bit numbers of x86-64. Docker on an
+ARM machine must therefore build and run the image with `--platform linux/amd64`, or for Compose with
+`DOCKER_DEFAULT_PLATFORM=linux/amd64` in the environment, and use the `trove-cli` in the container. Nobody has tried that yet.
 
 Start the server. It listens on `127.0.0.1:6379` and keeps its data in `./data`:
 
@@ -24,7 +27,8 @@ cargo run --bin trove-cli -- get greeting
 ```
 
 Ctrl-C stops the server. It finishes the running command and closes its journal first; if that takes more than 10
-seconds, it ends without.
+seconds, it ends without. Clients still get the replies to what was run, but a client that takes nothing for 2 seconds
+then, or is not done after 7 seconds, loses the rest.
 
 ## Docker
 
@@ -143,6 +147,7 @@ Data and crashes:
 - The journal is split into files, and each one stays open. A new one begins before a change that would take the current
   one past 128 MiB, so files can be smaller, or larger if they hold one large change. When the limit of open files of the system
   is reached, the journal fails or the server no longer starts, until you raise that limit.
+- The user that runs the server must be allowed to read every folder above the data folder, or the server does not start.
 
 Memory:
 
@@ -154,6 +159,14 @@ Memory:
 - An expired key disappears at once for clients, but counts until it is removed a moment later. So a SET may be refused
   although GET already says that the old key is gone. If the clock is set back in between, also while the server is stopped, the key is
   visible again.
+
+Clients:
+
+- While a client that is logged in does not read its replies, the server goes on reading what it sends, up
+  to about `max_request_bytes` (1 GiB by default). This does not count for `max_memory`. Before login it is about 256 KiB.
+- A client that takes no byte of a waiting reply for 60 seconds is disconnected.
+- There is no limit for how long a client may be idle or take to log in. So `max_clients` connections that send nothing
+  lock everyone else out, as in Redis with its default settings.
 
 Commands that block all other clients:
 
@@ -181,6 +194,8 @@ Without Docker:
 ```bash
 cargo test --workspace --locked
 ```
+
+This leaves out the tests for disk failures, which need `--features trove-cli/faults` as well.
 
 | Crate | Content |
 |---|---|

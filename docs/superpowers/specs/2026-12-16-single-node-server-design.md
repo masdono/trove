@@ -1,6 +1,6 @@
 # Single-node Trove server, step 1
 
-Status: draft, awaiting user approval. Size: a project. Depends on: the Trove rename.
+Status: approved by the user on 2026-12-16. Size: a project. Depends on: the Trove rename.
 
 ## Intent
 

@@ -16,7 +16,6 @@ pub enum Reply {
     Bulk(Bytes),
     Verbatim(Bytes),
     Null,
-    NullArray,
     Array(Vec<Reply>),
     Set(Vec<Reply>),
     Map(Vec<(Reply, Reply)>),
@@ -40,7 +39,7 @@ impl Reply {
         match self {
             Reply::Status(text) => len.0 += text.len() + 2,
             Reply::Text(text) | Reply::Error(text) | Reply::Bulk(text) | Reply::Verbatim(text) => len.0 += text.len() + 2,
-            Reply::Int(_) | Reply::Null | Reply::NullArray => {}
+            Reply::Int(_) | Reply::Null => {}
             Reply::Array(items) | Reply::Set(items) => {
                 for item in items {
                     if len.0 >= stop {
@@ -74,9 +73,8 @@ impl Reply {
             Reply::Int(n) => write!(out, ":{n}\r\n"),
             Reply::Verbatim(text) if v3 => write!(out, "={}\r\ntxt:", text.len() + 4),
             Reply::Bulk(text) | Reply::Verbatim(text) => write!(out, "${}\r\n", text.len()),
-            Reply::Null | Reply::NullArray if v3 => out.write_str("_\r\n"),
+            Reply::Null if v3 => out.write_str("_\r\n"),
             Reply::Null => out.write_str("$-1\r\n"),
-            Reply::NullArray => out.write_str("*-1\r\n"),
             Reply::Set(items) if v3 => write!(out, "~{}\r\n", items.len()),
             Reply::Array(items) | Reply::Set(items) => write!(out, "*{}\r\n", items.len()),
             Reply::Map(pairs) if v3 => write!(out, "%{}\r\n", pairs.len()),
@@ -130,7 +128,7 @@ impl ReplyWriter {
                         Reply::Status(text) => self.stack.push(Work::Line(Bytes::from_static(text.as_bytes()))),
                         Reply::Text(text) | Reply::Error(text) => self.stack.push(Work::Line(text)),
                         Reply::Bulk(text) | Reply::Verbatim(text) => self.stack.push(Work::Text(text)),
-                        Reply::Int(_) | Reply::Null | Reply::NullArray => {}
+                        Reply::Int(_) | Reply::Null => {}
                         Reply::Array(items) | Reply::Set(items) => self.stack.push(Work::List(items.into_iter())),
                         Reply::Map(pairs) => self.stack.push(Work::Pairs(pairs.into_iter())),
                         Reply::Shared(_) => unreachable!("has an arm of its own"),

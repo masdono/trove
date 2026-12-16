@@ -35,7 +35,6 @@ fn config(password: Option<&str>) -> EngineConfig {
         max_memory: 0,
         max_clients: 100,
         port: 6379,
-        config_file: String::new(),
         max_value: 512 << 20,
     }
 }

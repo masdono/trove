@@ -1,6 +1,6 @@
 # Everything is named Trove
 
-Status: draft, awaiting user approval. Size: small.
+Status: approved by the user on 2026-12-16. Size: small.
 
 ## Intent
 

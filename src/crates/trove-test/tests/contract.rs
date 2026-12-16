@@ -287,10 +287,13 @@ fn every_command_has_one_complete_row() {
 
 #[test]
 fn a_missing_row_is_named() {
+    let cases = trove_test::cases::all();
     let mut rows = parse(SUPPORT).unwrap();
-    rows.retain(|r| r.name != "GETEX");
-    let error = check(&rows, &trove_test::cases::all()).unwrap_err();
-    assert!(error.contains("GETEX"), "{error}");
+    for i in 0..rows.len() {
+        let row = rows.remove(i);
+        assert_eq!(check(&rows, &cases).unwrap_err(), format!("{}: missing row", row.name));
+        rows.insert(i, row);
+    }
 }
 
 #[test]
@@ -380,7 +383,7 @@ async fn planned_commands_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let journal = Journal::new(JournalConfig { directory: dir.path().to_path_buf(), ..Default::default() }).unwrap();
     let keyspace = Keyspace::new(Default::default(), Arc::new(journal)).unwrap();
-    let config = EngineConfig { password_sha256: None, max_memory: 0, max_clients: 1, port: 0, config_file: String::new(), max_value: 512 << 20 };
+    let config = EngineConfig { password_sha256: None, max_memory: 0, max_clients: 1, port: 0, max_value: 512 << 20 };
     let engine = Engine::new(keyspace, config, Arc::new(|| 1));
     let rows = parse(SUPPORT).unwrap();
     let supported = |name: &str| rows.iter().any(|row| row.name == name && row.fields[1] == "supported");

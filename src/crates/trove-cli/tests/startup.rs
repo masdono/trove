@@ -179,6 +179,23 @@ async fn open_to_others_only_on_purpose() {
     }
 }
 
+/// Every folder above the data is synced, which needs the permission to read it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_that_cannot_be_read_is_named_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let above = dir.path().join("above");
+    std::fs::create_dir(&above).unwrap();
+    std::fs::set_permissions(&above, std::fs::Permissions::from_mode(0o300)).unwrap();
+    if std::fs::File::open(&above).is_ok() {
+        return; // As root, who may read everything
+    }
+    let settings = Settings { bind_address: "127.0.0.1:0".parse().unwrap(), data_directory: above.join("data"), ..Default::default() };
+    let error = format!("{:#}", Server::start(settings).err().unwrap());
+    std::fs::set_permissions(&above, std::fs::Permissions::from_mode(0o700)).unwrap(); // So that it can be removed
+    let end = format!("cannot sync folder {}: Permission denied (os error 13)", above.canonicalize().unwrap().display());
+    assert!(error.ends_with(&end) && error.matches("Permission denied").count() == 1, "{error}");
+}
+
 #[test]
 fn check_config_only_checks() {
     let dir = tempfile::tempdir().unwrap();

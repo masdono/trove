@@ -16,4 +16,4 @@ src/crates/trove-core/src/commands/connection\.rs	\(text\("server"\), text\("red
 src/crates/trove-core/src/commands/server\.rs	redis_(?:version|mode)
 src/crates/trove-core/tests/engine\.rs	redis_(?:version|mode)|server\|redis\|version
 src/crates/trove-cli/src/cli\.rs	What `redis-cli` 7\.2\.17 printed
-src/README\.md	Redis 7\.2\.17|that Redis counts as 0
+src/README\.md	Redis 7\.2\.17|that Redis counts as 0|as in Redis with its default settings

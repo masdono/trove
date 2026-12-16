@@ -23,7 +23,7 @@ fn nested() -> Reply {
     Reply::Array(vec![
         Reply::Map(vec![
             (bulk("k"), Reply::Set(vec![Reply::Int(-5), Reply::Null, Reply::Array(vec![])])),
-            (Reply::Array(vec![Reply::NullArray]), Reply::Map(vec![])),
+            (Reply::Array(vec![Reply::Null]), Reply::Map(vec![])),
         ]),
         Reply::Verbatim("abcd".into()),
         Reply::Error("ERR x".into()),
@@ -42,14 +42,13 @@ fn every_kind() {
         (bulk(""), b"$0\r\n\r\n", b"$0\r\n\r\n"),
         (Reply::Verbatim("abcd".into()), b"$4\r\nabcd\r\n", b"=8\r\ntxt:abcd\r\n"),
         (Reply::Null, b"$-1\r\n", b"_\r\n"),
-        (Reply::NullArray, b"*-1\r\n", b"_\r\n"),
         (Reply::Array(vec![Reply::Int(1), Reply::Null]), b"*2\r\n:1\r\n$-1\r\n", b"*2\r\n:1\r\n_\r\n"),
         (Reply::Array(vec![]), b"*0\r\n", b"*0\r\n"),
         (Reply::Set(vec![Reply::Int(1)]), b"*1\r\n:1\r\n", b"~1\r\n:1\r\n"),
         (Reply::Map(vec![(bulk("a"), Reply::Int(1)), (bulk("b"), Reply::Int(2))]),
             b"*4\r\n$1\r\na\r\n:1\r\n$1\r\nb\r\n:2\r\n", b"%2\r\n$1\r\na\r\n:1\r\n$1\r\nb\r\n:2\r\n"),
         (nested(),
-            b"*4\r\n*4\r\n$1\r\nk\r\n*3\r\n:-5\r\n$-1\r\n*0\r\n*1\r\n*-1\r\n*0\r\n$4\r\nabcd\r\n-ERR x\r\n$39\r\na value that is longer than seven bytes\r\n",
+            b"*4\r\n*4\r\n$1\r\nk\r\n*3\r\n:-5\r\n$-1\r\n*0\r\n*1\r\n$-1\r\n*0\r\n$4\r\nabcd\r\n-ERR x\r\n$39\r\na value that is longer than seven bytes\r\n",
             b"*4\r\n%2\r\n$1\r\nk\r\n~3\r\n:-5\r\n_\r\n*0\r\n*1\r\n_\r\n%0\r\n=8\r\ntxt:abcd\r\n-ERR x\r\n$39\r\na value that is longer than seven bytes\r\n"),
     ];
     // Shared, each is written as it is by itself.

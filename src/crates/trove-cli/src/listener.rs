@@ -111,7 +111,6 @@ impl Server {
             max_memory: settings.max_memory,
             max_clients,
             port: address.port(),
-            config_file: settings.config_file.map(|path| path.display().to_string()).unwrap_or_default(),
             max_value: 512 << 20,
         };
         let clock = || SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);

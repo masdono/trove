@@ -55,7 +55,7 @@ pub enum SyncPolicy {
 /// Journal errors
 #[derive(Debug, Error)]
 pub enum JournalError {
-    #[error("IO error: {0}")]
+    #[error(transparent)] // Otherwise the cause appears twice where a whole chain is printed
     Io(#[from] std::io::Error),
     #[error("Serialization error: {0}")]
     Serialization(String),
@@ -90,7 +90,7 @@ pub enum JournalError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(C)]
 pub struct EntryHeader {
-    pub magic: u32,           // Magic number for validation (0x5245444A = "REDJ")
+    pub magic: u32,           // Magic number for validation (0x5452564A = "TRVJ")
     pub version: u16,         // Entry format version
     pub flags: u16,           // Flags (compressed, encrypted, etc.)
     pub term: u64,            // Raft term
@@ -102,7 +102,7 @@ pub struct EntryHeader {
 }
 
 impl EntryHeader {
-    pub const MAGIC: u32 = 0x5245444A; // "REDJ"
+    pub const MAGIC: u32 = 0x5452564A; // "TRVJ"
     pub const SIZE: usize = 48; // Fields plus a CRC32 of their own
     /// Version 1 had no header checksum. No server ever wrote it (the `trove-server` binary
     /// did not start a server), so there is no reader for it.
