@@ -93,8 +93,8 @@ CONFIG HELP,planned,F014,Engine,standalone,refused
 CONFIG RESETSTAT,planned,F014,Engine,standalone,refused
 CONFIG REWRITE,planned,F014,Engine,standalone,refused
 CONFIG SET,planned,F014,Engine,standalone,refused
-COPY,planned,F009,Engine,standalone,refused
-DBSIZE,planned,F009,Engine,standalone,refused
+COPY,supported,F009,Engine,standalone,copy;copy_db;copy_errors;keys_on_expired;keys_binary
+DBSIZE,supported,F009,Engine,standalone,dbsize
 DEBUG,planned,F014,Engine,standalone,refused
 DECR,supported,F009,Engine,standalone,decr
 DECRBY,supported,F009,Engine,standalone,decrby;strings_binary;strings_on_expired
@@ -107,15 +107,15 @@ EVAL_RO,planned,F019,Runtime,standalone,refused
 EVALSHA,planned,F020,Runtime,standalone,refused
 EVALSHA_RO,planned,F020,Runtime,standalone,refused
 EXEC,planned,F015,Engine,standalone,refused
-EXISTS,planned,F009,Engine,standalone,refused
-EXPIRE,planned,F027,Engine,standalone,refused
-EXPIREAT,planned,F027,Engine,standalone,refused
-EXPIRETIME,planned,F027,Engine,standalone,refused
+EXISTS,supported,F009,Engine,standalone,exists;keys_on_expired;keys_binary
+EXPIRE,supported,F027,Engine,standalone,expire;expire_numbers;expire_options;keys_on_expired
+EXPIREAT,supported,F027,Engine,standalone,expireat;expire_numbers;expire_options
+EXPIRETIME,supported,F027,Engine,standalone,expiretime;keys_on_expired;keys_binary
 FAILOVER,planned,F035,Consensus,standalone,refused
 FCALL,planned,F022,Runtime,standalone,refused
 FCALL_RO,planned,F022,Runtime,standalone,refused
 FLUSHALL,supported,F009,Engine,standalone,flushall
-FLUSHDB,planned,F009,Engine,standalone,refused
+FLUSHDB,supported,F009,Engine,standalone,flushdb
 FUNCTION,planned,F022,Runtime,standalone,refused
 FUNCTION DELETE,planned,F022,Runtime,standalone,refused
 FUNCTION DUMP,planned,F022,Runtime,standalone,refused
@@ -163,7 +163,7 @@ INCR,supported,F009,Engine,standalone,incr;strings_binary;strings_on_expired
 INCRBY,supported,F009,Engine,standalone,incrby
 INCRBYFLOAT,supported,F009,Engine,standalone,incrbyfloat;incrbyfloat_bytes;strings_binary;strings_on_expired
 INFO,supported,F018,Engine,standalone,info;info_unknown_section
-KEYS,planned,F009,Engine,standalone,refused
+KEYS,supported,F009,Engine,standalone,keys;keys_many_stars;keys_on_expired;keys_binary
 LASTSAVE,planned,F023,Storage,standalone,refused
 LATENCY,planned,F018,Engine,standalone,refused
 LATENCY DOCTOR,planned,F018,Engine,standalone,refused
@@ -204,7 +204,7 @@ MODULE LOAD,planned,F014,Engine,standalone,refused
 MODULE LOADEX,planned,F014,Engine,standalone,refused
 MODULE UNLOAD,planned,F014,Engine,standalone,refused
 MONITOR,planned,F018,Engine,standalone,refused
-MOVE,planned,F009,Engine,standalone,refused
+MOVE,supported,F009,Engine,standalone,move;keys_on_expired;keys_binary
 MSET,supported,F009,Engine,standalone,mset;binary;binary_keys
 MSETNX,supported,F009,Engine,standalone,msetnx;msetnx_odd;strings_binary;strings_on_expired
 MULTI,planned,F015,Engine,standalone,refused
@@ -214,10 +214,10 @@ OBJECT FREQ,planned,F014,Engine,standalone,refused
 OBJECT HELP,planned,F014,Engine,standalone,refused
 OBJECT IDLETIME,planned,F014,Engine,standalone,refused
 OBJECT REFCOUNT,planned,F014,Engine,standalone,refused
-PERSIST,planned,F027,Engine,standalone,refused
-PEXPIRE,planned,F027,Engine,standalone,refused
-PEXPIREAT,planned,F027,Engine,standalone,refused
-PEXPIRETIME,planned,F027,Engine,standalone,refused
+PERSIST,supported,F027,Engine,standalone,persist;keys_on_expired;keys_binary
+PEXPIRE,supported,F027,Engine,standalone,pexpire;expire_numbers;expire_options
+PEXPIREAT,supported,F027,Engine,standalone,pexpireat;expire_numbers;expire_options;keys_on_expired;keys_binary
+PEXPIRETIME,supported,F027,Engine,standalone,expiretime;keys_on_expired;keys_binary
 PFADD,planned,F012,Engine,standalone,refused
 PFCOUNT,planned,F012,Engine,standalone,refused
 PFDEBUG,planned,F012,Engine,standalone,refused
@@ -238,11 +238,11 @@ PUBSUB SHARDCHANNELS,planned,F017,Engine,standalone,refused
 PUBSUB SHARDNUMSUB,planned,F017,Engine,standalone,refused
 PUNSUBSCRIBE,planned,F017,Engine,standalone,refused
 QUIT,supported,F007,Protocol,standalone,quit
-RANDOMKEY,planned,F009,Engine,standalone,refused
+RANDOMKEY,supported,F009,Engine,standalone,randomkey;randomkey_one;keys_on_expired;keys_binary
 READONLY,planned,F014,Engine,standalone,refused
 READWRITE,planned,F014,Engine,standalone,refused
-RENAME,planned,F009,Engine,standalone,refused
-RENAMENX,planned,F009,Engine,standalone,refused
+RENAME,supported,F009,Engine,standalone,rename;keys_on_expired;keys_binary
+RENAMENX,supported,F009,Engine,standalone,renamenx;keys_on_expired;keys_binary
 REPLCONF,planned,F035,Consensus,standalone,refused
 REPLICAOF,planned,F035,Consensus,standalone,refused
 RESET,supported,F007,Protocol,standalone,reset
@@ -255,7 +255,7 @@ RPUSH,planned,F010,Engine,standalone,refused
 RPUSHX,planned,F010,Engine,standalone,refused
 SADD,planned,F010,Engine,standalone,refused
 SAVE,planned,F023,Storage,standalone,refused
-SCAN,planned,F014,Engine,standalone,refused
+SCAN,supported,F014,Engine,standalone,scan;scan_errors;keys_on_expired;keys_binary
 SCARD,planned,F010,Engine,standalone,refused
 SCRIPT,planned,F020,Runtime,standalone,refused
 SCRIPT DEBUG,planned,F020,Runtime,standalone,refused
@@ -303,10 +303,10 @@ SUNSUBSCRIBE,planned,F017,Engine,standalone,refused
 SWAPDB,planned,F009,Engine,standalone,refused
 SYNC,planned,F035,Consensus,standalone,refused
 TIME,planned,F014,Engine,standalone,refused
-TOUCH,planned,F009,Engine,standalone,refused
+TOUCH,supported,F009,Engine,standalone,exists;keys_on_expired;keys_binary
 TTL,supported,F027,Engine,standalone,ttl;binary
-TYPE,planned,F009,Engine,standalone,refused
-UNLINK,planned,F009,Engine,standalone,refused
+TYPE,supported,F009,Engine,standalone,exists;keys_on_expired;keys_binary
+UNLINK,supported,F009,Engine,standalone,exists;keys_on_expired;keys_binary
 UNSUBSCRIBE,planned,F017,Engine,standalone,refused
 UNWATCH,planned,F015,Engine,standalone,refused
 WAIT,planned,F044,Protocol,standalone,refused

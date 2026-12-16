@@ -300,9 +300,15 @@ pub fn glob_match(text: &[u8], pattern: &[u8]) -> bool {
     }
     let (mut t, mut p) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
+    let mut stars = 0;
     while t < text.len() {
         let step = match pattern.get(p) {
             Some(b'*') => {
+                // As in Redis, a pattern with more than 1,000 stars matches nothing; repeated ones and the last one do not count.
+                stars += usize::from(pattern.get(p + 1).is_some_and(|next| *next != b'*'));
+                if stars > 1000 {
+                    return false;
+                }
                 star = Some((p, t));
                 p += 1;
                 continue;
@@ -616,6 +622,11 @@ mod tests {
         assert!(glob_match(b"\xff", b"[a-\xff]"));
         assert!(!glob_match(b"", b"**") && !glob_match(b"", b"*") && glob_match(b"", b""));
         assert!(!glob_match(&[b'a'; 5000], "a*".repeat(50).as_bytes().iter().copied().chain(*b"b").collect::<Vec<_>>().as_slice()));
+        // Measured on 7.2.17: at most 1,000 stars, without one at the end and repeated ones
+        for (part, end, count) in [("*a", "", 1000), ("*a", "*", 1000), ("**a", "", 1000), ("a*", "", 1001), ("a*", "a", 1000)] {
+            let found = |count| matches(&"a".repeat(3000), &[&part.repeat(count), end].concat());
+            assert!(found(count) && !found(count + 1), "{part} {end}");
+        }
     }
 
     #[tokio::test]

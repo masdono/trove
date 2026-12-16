@@ -251,7 +251,7 @@ fn sets_deadline_of(steps: &[Step], answers: &[[Answer; 2]], set: usize, asks: u
     // Null: SET has not met its condition, or GETEX has found no key. With GET it is the old value: NX wants none, XX one.
     let null = matches!(&answers[set][0].reply, Ok(Some((raw, _))) if raw == b"$-1\r\n" || raw == b"_\r\n");
     let written = if has(&["GET"]) && !has(&["XX"]) { null || !has(&["NX"]) } else { !null };
-    has_time && args[1] == *key && done(set) && written
+    has_time && args.get(1) == Some(key) && done(set) && written
 }
 
 fn supported(name: &str) -> bool {

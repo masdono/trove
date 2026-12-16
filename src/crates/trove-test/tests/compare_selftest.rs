@@ -139,7 +139,7 @@ fn a_deadline_is_set_by_a_step_that_writes_the_key() {
         b"PTTL" => say(b":-2\r\n"),
         b"SET" if args.contains(&"old".into()) => say(b"$1\r\nv\r\n"),
         b"SET" if args.contains(&"NX".into()) || args.contains(&"XX".into()) => say(b"$-1\r\n"),
-        _ if args[1] == "missing" => say(b"-ERR no such key\r\n"),
+        _ if args.get(1).is_some_and(|key| key == "missing") => say(b"-ERR no such key\r\n"),
         b"RENAMENX" | b"EXPIRE" => say(if args.len() > 3 { b":0\r\n" } else { b":1\r\n" }),
         _ => say(b"+OK\r\n"),
     });
@@ -176,6 +176,7 @@ fn a_deadline_is_set_by_a_step_that_writes_the_key() {
         (1, &["SET k v PXAT 1", "SET k v NX PXAT GET PXAT 1"], "PTTL k"),
         (1, &["SET k v PXAT 1", "EXPIRE k 1 NX"], "PTTL k"),
         (0, &["SET missing v PXAT 1"], "PTTL missing"),
+        (0, &["SETEX"], "PTTL k"),
         // Not done, or done later with another key
         (0, &["SET a v PXAT 1", "RENAMENX a b failed"], "PTTL b"),
         (0, &["SET a v PXAT 1", "RENAME b a"], "PTTL a"),

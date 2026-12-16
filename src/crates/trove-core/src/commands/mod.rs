@@ -37,6 +37,11 @@ impl Ctx<'_> {
         self.engine.keyspace.database(self.session.db).expect("SELECT checks the number")
     }
 
+    /// Whether a live key exists in a database with a checked number
+    fn exists_in(&self, db: u8, key: &[u8]) -> bool {
+        self.engine.keyspace.database(db).is_some_and(|db| db.exists(key, self.now))
+    }
+
     /// The live entry of a key, counted as a hit or a miss
     fn read(&self, key: &[u8]) -> Option<KeyEntry> {
         let entry = self.db().get(key, self.now);
@@ -58,8 +63,17 @@ impl Ctx<'_> {
     }
 
     fn set_text(&mut self, key: &Bytes, value: Bytes, expiry_ms: Option<u64>) {
+        self.set(self.session.db, key, TroveValue::text(value), expiry_ms);
+    }
+
+    fn set(&mut self, db: u8, key: &Bytes, value: TroveValue, expiry_ms: Option<u64>) {
         // The keyspace copies key and value into memory of their own when it applies the change.
-        self.changes.push(BatchEntry::set(key.clone(), TroveValue::text(value), expiry_ms, 0).in_db(self.session.db));
+        self.changes.push(BatchEntry::set(key.clone(), value, expiry_ms, 0).in_db(db));
+    }
+
+    /// Sets a key to the value and the deadline of another one
+    fn put(&mut self, db: u8, key: &Bytes, entry: KeyEntry) {
+        self.set(db, key, entry.value, entry.expiry.map(|deadline| deadline.as_millis()));
     }
 
     fn delete(&mut self, key: &Bytes) {
@@ -85,10 +99,28 @@ pub fn handler(name: &str) -> Option<Handler> {
         "quit" => connection::quit,
         "reset" => connection::reset,
         "select" => connection::select,
-        "del" => keys::del,
+        "copy" => keys::copy,
+        "dbsize" => keys::dbsize,
+        "del" | "unlink" => keys::del,
+        "exists" | "touch" => keys::exists,
+        "expire" => keys::expire,
+        "expireat" => keys::expireat,
+        "expiretime" => keys::expiretime,
         "flushall" => keys::flushall,
+        "flushdb" => keys::flushdb,
+        "keys" => keys::keys,
+        "move" => keys::move_,
+        "persist" => keys::persist,
+        "pexpire" => keys::pexpire,
+        "pexpireat" => keys::pexpireat,
+        "pexpiretime" => keys::pexpiretime,
         "pttl" => keys::pttl,
+        "randomkey" => keys::randomkey,
+        "rename" => keys::rename,
+        "renamenx" => keys::renamenx,
+        "scan" => keys::scan,
         "ttl" => keys::ttl,
+        "type" => keys::type_,
         "info" => server::info,
         "shutdown" => server::shutdown,
         "append" => strings::append,
@@ -167,9 +199,11 @@ pub fn is(arg: &[u8], word: &str) -> bool {
     head(arg, word.len() + 1).eq_ignore_ascii_case(word.as_bytes())
 }
 
-/// The text starts with the error code
+/// The text starts with the error code. As in Redis line ends at its end are cut off; the encoder replaces others.
 pub(crate) fn error(text: impl Into<Bytes>) -> Reply {
-    Reply::Error(text.into())
+    let mut text = text.into();
+    text.truncate(text.iter().rposition(|byte| !b"\r\n".contains(byte)).map_or(0, |last| last + 1));
+    Reply::Error(text)
 }
 
 fn wrong_count(name: &str) -> Reply {
@@ -190,4 +224,14 @@ fn integer(arg: &Bytes) -> Option<i64> {
 
 fn integer_or_error(arg: &Bytes) -> Result<i64, Reply> {
     integer(arg).ok_or_else(|| error("ERR value is not an integer or out of range"))
+}
+
+/// The argument of SELECT and MOVE, and of COPY with DB
+fn database_number(ctx: &Ctx<'_>, arg: &Bytes) -> Result<u8, Reply> {
+    let number = i32::try_from(integer_or_error(arg)?)
+        .map_err(|_| error("ERR value is out of range, value must between -2147483648 and 2147483647"))?;
+    u8::try_from(number)
+        .ok()
+        .filter(|db| usize::from(*db) < ctx.engine.keyspace.db_count())
+        .ok_or_else(|| error("ERR DB index is out of range"))
 }

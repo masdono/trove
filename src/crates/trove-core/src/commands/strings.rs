@@ -25,9 +25,9 @@ pub fn mset(ctx: &mut Ctx<'_>, args: &[Bytes]) -> Result<Reply, Reply> {
     Ok(Reply::Status("OK"))
 }
 
-/// How the time of an option is meant
+/// How the time of an option, or of a command such as EXPIRE, is meant
 #[derive(Clone, Copy, PartialEq)]
-enum Time {
+pub enum Time {
     Ex,
     Px,
     ExAt,
@@ -41,17 +41,25 @@ impl Time {
             .find_map(|(word, time)| is(arg, word).then_some(time))
     }
 
-    /// The deadline in ms; refuses a time of zero or less and one that overflows
-    fn deadline(self, arg: &Bytes, now: u64, command: &str) -> Result<u64, Reply> {
-        let number = integer_or_error(arg)?;
+    /// The deadline in ms, which may have passed; refuses one that overflows
+    pub fn moment(self, arg: &Bytes, now: u64, command: &str) -> Result<i64, Reply> {
         let unit = if matches!(self, Time::Ex | Time::ExAt) { 1000 } else { 1 };
         let base = if matches!(self, Time::Ex | Time::Px) { now as i64 } else { 0 };
-        let deadline = number.checked_mul(unit).and_then(|ms| ms.checked_add(base));
-        match deadline {
-            Some(ms) if number > 0 => Ok(ms as u64),
-            _ => Err(error(format!("ERR invalid expire time in '{command}' command"))),
-        }
+        let moment = integer_or_error(arg)?.checked_mul(unit).and_then(|ms| ms.checked_add(base));
+        moment.ok_or_else(|| invalid_time(command))
     }
+
+    /// The same, but refuses a time of zero or less
+    fn deadline(self, arg: &Bytes, now: u64, command: &str) -> Result<u64, Reply> {
+        if integer_or_error(arg)? <= 0 {
+            return Err(invalid_time(command));
+        }
+        self.moment(arg, now, command).map(|ms| ms as u64)
+    }
+}
+
+fn invalid_time(command: &str) -> Reply {
+    error(format!("ERR invalid expire time in '{command}' command"))
 }
 
 /// The options of SET, and of GETEX, which knows only the times and PERSIST

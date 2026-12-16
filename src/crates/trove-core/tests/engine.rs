@@ -2,6 +2,7 @@
 
 use bytes::{Bytes, BytesMut};
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, OnceLock};
@@ -42,6 +43,13 @@ fn config(password: Option<&str>) -> EngineConfig {
 fn keyspace(dir: &Path) -> Keyspace {
     let journal = Journal::new(JournalConfig { directory: dir.to_path_buf(), ..Default::default() }).unwrap();
     Keyspace::new(Default::default(), Arc::new(journal)).unwrap()
+}
+
+fn copy_files(from: &Path, to: &Path) {
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+    }
 }
 
 fn server_with(config: EngineConfig) -> Server {
@@ -343,6 +351,9 @@ async fn hits_and_misses() {
     for (line, hits, misses) in [
         ("SETNX k 1", 0, 0), ("INCR k", 0, 0), ("INCRBYFLOAT k 1", 0, 0), ("APPEND k 1", 0, 0), ("SETRANGE k 0 1", 0, 0), ("MSETNX k 1", 0, 0),
         ("STRLEN k", 1, 0), ("GETRANGE k 0 1", 1, 0), ("GETSET k 1", 1, 0), ("GETEX k PX 1", 1, 0), ("LCS k none", 1, 1), ("GETDEL k", 1, 0), ("GETDEL k", 0, 1),
+        ("MSET a 1 b 2", 0, 0), ("EXISTS a a none", 2, 1), ("TOUCH a none", 1, 1), ("TYPE a", 1, 0), ("TYPE none", 0, 1), ("EXPIRETIME a", 1, 0), ("PEXPIRETIME none", 0, 1),
+        ("COPY a c", 1, 0), ("COPY a c", 1, 0), ("COPY none c", 0, 1), ("COPY a a", 0, 0), ("EXPIRE a 100", 0, 0), ("EXPIRE none 1", 0, 0), ("PERSIST a", 0, 0),
+        ("RENAME a d", 0, 0), ("RENAMENX b c", 0, 0), ("MOVE b 1", 0, 0), ("KEYS *", 0, 0), ("SCAN 0", 0, 0), ("RANDOMKEY", 0, 0), ("DBSIZE", 0, 0), ("UNLINK c none", 0, 0),
     ] {
         let count = || (s.engine.stats().keyspace_hits.load(Ordering::Relaxed), s.engine.stats().keyspace_misses.load(Ordering::Relaxed));
         let before = count();
@@ -386,9 +397,9 @@ async fn error_replies_change_nothing() {
 async fn expired_is_missing() {
     let s = server();
     let c = &mut s.engine.connect();
-    check(&s.engine, c, &[("SET k v PX 10", "+OK")]);
+    check(&s.engine, c, &[("SET k v PX 10", "+OK"), ("SELECT 1", "+OK"), ("SET always v", "+OK"), ("PTTL always", ":-1"), ("SELECT 0", "+OK")]);
     s.now.store(NOW + 10, Ordering::SeqCst);
-    check(&s.engine, c, &[("GET k", "$1\r\nv"), ("PTTL k", ":0")]);
+    check(&s.engine, c, &[("GET k", "$1\r\nv"), ("PTTL k", ":0"), ("TTL k", ":0"), ("EXISTS k", ":1"), ("KEYS *", "*1\r\n$1\r\nk"), ("RANDOMKEY", "$1\r\nk")]);
     s.now.store(NOW + 11, Ordering::SeqCst);
     let before = s.engine.journal().index();
     check(&s.engine, c, &[
@@ -400,8 +411,22 @@ async fn expired_is_missing() {
         ("SET k v XX", "$-1"),
         ("GETEX k PXAT 0", "$-1"),
         ("GETDEL k", "$-1"),
+        ("EXISTS k", ":0"),
+        ("TYPE k", "+none"),
+        ("PEXPIRETIME k", ":-2"),
+        ("KEYS *", "*0"),
+        ("SCAN 0", "*2\r\n$1\r\n0\r\n*0"),
+        ("RANDOMKEY", "$-1"),
+        ("PERSIST k", ":0"),
+        ("EXPIRE k 100", ":0"),
+        ("EXPIRE k 0", ":0"),
+        ("RENAME k other", "-ERR no such key"),
+        ("COPY k other", ":0"),
+        ("MOVE k 1", ":0"),
+        ("UNLINK k", ":0"),
     ]);
     assert_eq!(s.engine.journal().index(), before, "nothing was written");
+    check(&s.engine, c, &[("SELECT 1", "+OK"), ("GET always", "$1\r\nv"), ("PTTL always", ":-1"), ("SELECT 0", "+OK")]);
     check(&s.engine, c, &[("SET k v NX KEEPTTL", "+OK"), ("TTL k", ":-1"), ("SET k 5 PXAT 1", "+OK"), ("INCR k", ":1"), ("TTL k", ":-1"), ("SET k v PXAT 1", "+OK"), ("APPEND k w", ":1"), ("TTL k", ":-1")]);
 }
 
@@ -420,19 +445,172 @@ async fn memory_of_expired_keys_is_given_back() {
 }
 
 #[tokio::test]
-async fn sweep_reports_its_limit() {
+async fn sweep_until_nothing_is_left() {
+    let Server { engine, databases, now, dir } = &server();
+    let c = &mut engine.connect();
+    for i in 0..2500 {
+        run(engine, c, &format!("SET k{i} v PX 1"));
+    }
+    now.store(NOW + 2, Ordering::SeqCst);
+    assert!(engine.sweep() && databases[0].len() == 1500);
+    assert!(engine.sweep() && databases[0].len() == 500);
+    assert!(!engine.sweep() && databases[0].len() == 0);
+    assert!(!engine.sweep());
+    let last = engine.journal().position();
+    engine.journal().wait_durable(last).await.unwrap();
+    // As after a restart, without a sweep
+    let copy = tempfile::tempdir().unwrap();
+    copy_files(dir.path(), copy.path());
+    assert_eq!(keyspace(copy.path()).total_keys(), 0);
+}
+
+/// The old deadline is forgotten, so the sweep does not remove the key at that time.
+#[tokio::test]
+async fn a_changed_deadline_survives_the_sweep() {
     let s = server();
     let c = &mut s.engine.connect();
-    let line: String = (0..1001).map(|i| format!(" k{i} v")).collect();
-    check(&s.engine, c, &[(&format!("MSET{line}"), "+OK")]);
-    for i in 0..1001 {
-        run(&s.engine, c, &format!("SET k{i} v PX 1"));
+    for key in ["persisted", "later", "renamed", "moved", "copied", "gone"] {
+        check(&s.engine, c, &[(&format!("SET {key} v PX 10"), "+OK")]);
     }
-    s.now.store(NOW + 2, Ordering::SeqCst);
-    assert!(s.engine.sweep(), "1,000 of 1,001 removed");
-    assert_eq!(s.databases[0].len(), 1);
+    check(&s.engine, c, &[
+        ("PERSIST persisted", ":1"),
+        ("PEXPIRE later 100", ":1"),
+        ("PEXPIRE renamed 100", ":1"),
+        ("SET target v", "+OK"),
+        ("COPY target copied REPLACE", ":1"),
+        ("RENAME renamed moved", "+OK"),
+    ]);
+    s.now.store(NOW + 11, Ordering::SeqCst);
     assert!(!s.engine.sweep());
-    assert_eq!(s.databases[0].len(), 0);
+    assert_eq!(s.databases[0].len(), 5);
+    check(&s.engine, c, &[("PTTL persisted", ":-1"), ("PTTL moved", ":89"), ("PTTL copied", ":-1"), ("PTTL later", ":89"), ("GET later", "$1\r\nv"), ("PTTL gone", ":-2"), ("PTTL renamed", ":-2")]);
+    s.now.store(NOW + 101, Ordering::SeqCst);
+    assert!(!s.engine.sweep());
+    check(&s.engine, c, &[("EXISTS persisted later moved copied target", ":3"), ("DBSIZE", ":3")]);
+}
+
+#[tokio::test]
+async fn expire_at_the_edge() {
+    let s = server();
+    let c = &mut s.engine.connect();
+    let at = |ms: u64, options: &str| format!("PEXPIREAT k {ms}{options}");
+    check(&s.engine, c, &[
+        ("SET k v", "+OK"),
+        (&at(NOW + 1, ""), ":1"),
+        ("PTTL k", ":1"),
+        // The same time is neither greater nor less.
+        (&at(NOW + 1, " GT"), ":0"),
+        (&at(NOW + 1, " LT"), ":0"),
+        (&at(NOW, " GT"), ":0"),
+        ("GET k", "$1\r\nv"),
+        (&at(NOW, ""), ":1"),
+        ("DBSIZE", ":0"),
+        ("SET k v", "+OK"),
+        ("PEXPIRE k 9223372036854775807", "-ERR invalid expire time in 'pexpire' command"),
+        // now + this is the largest number
+        ("PEXPIRE k 9223372036853775807", ":1"),
+        ("PEXPIRETIME k", ":9223372036854775807"),
+        ("PEXPIRE k 9223372036853775808", "-ERR invalid expire time in 'pexpire' command"),
+        ("PEXPIRETIME k", ":9223372036854775807"),
+    ]);
+}
+
+#[tokio::test]
+async fn renamed_moved_and_copied_in_one_entry() {
+    let Server { engine, dir, .. } = &server();
+    let c = &mut engine.connect();
+    check(engine, c, &[("MSET a 1 b 2 d 4", "+OK"), ("PEXPIRE a 1000", ":1")]);
+    for (line, reply, entries) in [
+        ("RENAME a b", "+OK", 1), ("RENAME b b", "+OK", 0), ("RENAMENX b b", ":0", 0), ("RENAMENX b c", ":1", 1), ("COPY c d REPLACE DB 1", ":1", 1),
+        ("COPY c d", ":0", 0), ("MOVE d 1", ":0", 0), ("MOVE c 1", ":1", 1), ("PERSIST d", ":0", 0), ("EXPIRE d 0 XX", ":0", 0), ("TOUCH d", ":1", 0),
+    ] {
+        let before = engine.journal().index();
+        check(engine, c, &[(line, reply)]);
+        assert_eq!(engine.journal().index(), before + entries, "{line}");
+    }
+    let last = engine.journal().position();
+    engine.journal().wait_durable(last).await.unwrap();
+    let copy = tempfile::tempdir().unwrap();
+    copy_files(dir.path(), copy.path());
+    let again = keyspace(copy.path());
+    let of = |db: u8, key: &str| again.database(db).unwrap().peek(key.as_bytes(), NOW).map(|e| (e.value.as_text().unwrap(), e.expiry.map(|d| d.as_millis())));
+    assert_eq!(of(0, "d"), Some(("4".into(), None)));
+    assert_eq!((of(1, "c"), of(1, "d")), (Some(("1".into(), Some(NOW + 1000))), Some(("1".into(), Some(NOW + 1000)))));
+    assert_eq!(again.total_keys(), 3);
+}
+
+/// The keys of `SCAN cursor options`, and the next cursor
+fn scan(engine: &Engine, session: &mut Session, cursor: &str, options: &str) -> (String, Vec<String>) {
+    let Some(Reply::Array(parts)) = run(engine, session, &format!("SCAN {cursor}{options}")).reply else { panic!("SCAN {cursor}") };
+    let [Reply::Bulk(next), Reply::Array(keys)] = &parts[..] else { panic!("{parts:?}") };
+    let text = |bytes: &Bytes| String::from_utf8(bytes.to_vec()).unwrap();
+    let key = |key: &Reply| if let Reply::Bulk(key) = key { text(key) } else { panic!("{key:?}") };
+    (text(next), keys.iter().map(key).collect())
+}
+
+#[tokio::test]
+async fn scan_while_keys_come_and_go() {
+    let stay: BTreeSet<String> = (0..300).map(|i| format!("stay{i}")).collect();
+    for (options, count) in [("", 10), (" COUNT 1", 1), (" COUNT 7 MATCH stay*", 7), (" COUNT 64 TYPE string", 64), (" COUNT 1000", 1000)] {
+        // Adds and deletes before the next call: more keys, fewer, or about as many
+        for (adds, deletes) in [(20, 3), (3, 20), (9, 9), (0, 0)] {
+            let s = server();
+            let c = &mut s.engine.connect();
+            for i in 0..300 {
+                check(&s.engine, c, &[(&format!("MSET old{i} 1 stay{i} 1 early{i} 1"), "+OK")]);
+            }
+            let mut others: VecDeque<String> = (0..300).flat_map(|i| [format!("old{i}"), format!("early{i}")]).collect();
+            let (mut cursor, mut found, mut calls) = ("0".to_string(), BTreeSet::new(), 0);
+            loop {
+                let (next, keys) = scan(&s.engine, c, &cursor, options);
+                assert!(keys.len() <= count);
+                found.extend(keys);
+                calls += 1;
+                assert!(calls <= 900 / count + 1, "{options} does not end");
+                if next == "0" {
+                    break;
+                }
+                cursor = next;
+                for i in 0..adds {
+                    let key = format!("new{calls}_{i}");
+                    check(&s.engine, c, &[(&format!("SET {key} 1"), "+OK")]);
+                    others.push_back(key);
+                }
+                for i in 0..deletes {
+                    // Now an old one, now a new one, also by another name or an overwritten one that stays
+                    let key = if i % 2 == 0 { others.pop_front() } else { others.pop_back() };
+                    let Some(key) = key else { break };
+                    let (line, reply) = if i % 3 == 0 { (format!("RENAME {key} stay{}", (calls * 7 + i) % 300), "+OK") } else { (format!("DEL {key}"), ":1") };
+                    check(&s.engine, c, &[(&line, reply)]);
+                }
+            }
+            assert_eq!(stay.difference(&found).count(), 0, "{options} with {adds} added and {deletes} deleted");
+        }
+    }
+}
+
+/// Options that find little still go through all keys in steps of COUNT.
+#[tokio::test]
+async fn scan_goes_on_without_matches() {
+    let s = server();
+    let c = &mut s.engine.connect();
+    for i in 0..25 {
+        run(&s.engine, c, &format!("SET k{i} 1"));
+    }
+    for options in [" MATCH none", " TYPE list", " TYPE nope"] {
+        let (mut cursor, mut calls) = ("0".to_string(), 0);
+        loop {
+            let (next, keys) = scan(&s.engine, c, &cursor, options);
+            assert!(keys.is_empty());
+            calls += 1;
+            assert!(calls <= 3, "{options} does not end");
+            if next == "0" {
+                break;
+            }
+            cursor = next;
+        }
+        assert_eq!(calls, 3, "{options}");
+    }
 }
 
 #[tokio::test]

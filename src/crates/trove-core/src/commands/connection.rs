@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use trove_protocol::{Reply, RespVersion};
 
-use super::{error, head, integer, integer_or_error, is, syntax_error, wrong_count, Ctx};
+use super::{database_number, error, head, integer, is, syntax_error, wrong_count, Ctx};
 use crate::engine::After;
 
 const OK: Reply = Reply::Status("OK");
@@ -28,12 +28,7 @@ pub fn quit(ctx: &mut Ctx<'_>, _: &[Bytes]) -> Result<Reply, Reply> {
 }
 
 pub fn select(ctx: &mut Ctx<'_>, args: &[Bytes]) -> Result<Reply, Reply> {
-    let number = i32::try_from(integer_or_error(&args[1])?)
-        .map_err(|_| error("ERR value is out of range, value must between -2147483648 and 2147483647"))?;
-    ctx.session.db = u8::try_from(number)
-        .ok()
-        .filter(|db| usize::from(*db) < ctx.engine.keyspace.db_count())
-        .ok_or_else(|| error("ERR DB index is out of range"))?;
+    ctx.session.db = database_number(ctx, &args[1])?;
     Ok(OK)
 }
 
