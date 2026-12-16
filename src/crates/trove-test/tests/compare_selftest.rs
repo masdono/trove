@@ -132,6 +132,62 @@ fn a_deadline_must_fit_on_each_server() {
     expired(b":0\r\n").unwrap_err();
 }
 
+/// Otherwise the index of another step would be taken without a sound.
+#[test]
+fn a_deadline_is_set_by_a_step_that_writes_the_key() {
+    let answer = || server(|args, _| match &args[0][..] {
+        b"PTTL" => say(b":-2\r\n"),
+        b"SET" if args.contains(&"old".into()) => say(b"$1\r\nv\r\n"),
+        b"SET" if args.contains(&"NX".into()) || args.contains(&"XX".into()) => say(b"$-1\r\n"),
+        _ if args[1] == "missing" => say(b"-ERR no such key\r\n"),
+        b"RENAMENX" | b"EXPIRE" => say(if args.len() > 3 { b":0\r\n" } else { b":1\r\n" }),
+        _ => say(b"+OK\r\n"),
+    });
+    let result = |set: usize, requests: &[&str], asks: &str| {
+        let all = requests.iter().map(|line| cmd(line)).chain([cmd(asks).deadline(set, Ttl::At(1))]);
+        run(&steps("the_case", all.collect()), answer(), answer())
+    };
+    for (set, requests, asks) in [
+        (0, &["SET k v PXAT 1"][..], "PTTL k"),
+        (1, &["SET k v", "GETEX k PXAT 1"], "PTTL k"),
+        // The new name has the deadline of the old one.
+        (0, &["SET a v PXAT 1", "RENAME a b", "COPY b c"], "PTTL c"),
+        (0, &["SET a v PXAT 1", "RENAMENX a b"], "PTTL b"),
+        (0, &["SET a v PXAT 1", "COPY a b"], "PTTL a"),
+        (0, &["SET a v PXAT 1", "RENAME missing a"], "PTTL a"),
+        (0, &["EXPIRE a 1"], "PTTL a"),
+        (0, &["SET k v NX GET PX 1"], "PTTL k"),
+        (0, &["SET k old XX GET PX 1"], "PTTL k"),
+        (0, &["SET k old GET PX 1"], "PTTL k"),
+    ] {
+        result(set, requests, asks).unwrap();
+    }
+    for (set, requests, asks) in [
+        (0, &["GET k"][..], "PTTL k"),
+        (0, &["PTTL k"], "PTTL k"),
+        (1, &["SET k v PXAT 1", "GETEX k"], "PTTL k"),
+        (1, &["SET k v PXAT 1", "GETEX k PERSIST"], "PTTL k"),
+        (1, &["SET k v PXAT 1", "SET k v"], "PTTL k"),
+        (1, &["SET k v PXAT 1", "APPEND k v"], "PTTL k"),
+        (1, &["SET k v PXAT 1", "SET k v NX PXAT 1"], "PTTL k"),
+        (1, &["SET k v PXAT 1", "SET k old NX GET PXAT 1"], "PTTL k"),
+        (1, &["SET k v PXAT 1", "SET k v XX GET PXAT 1"], "PTTL k"),
+        (1, &["SET k v PXAT 1", "SET k PX KEEPTTL"], "PTTL k"),
+        (1, &["SET k v PXAT 1", "SET k v NX PXAT GET PXAT 1"], "PTTL k"),
+        (1, &["SET k v PXAT 1", "EXPIRE k 1 NX"], "PTTL k"),
+        (0, &["SET missing v PXAT 1"], "PTTL missing"),
+        // Not done, or done later with another key
+        (0, &["SET a v PXAT 1", "RENAMENX a b failed"], "PTTL b"),
+        (0, &["SET a v PXAT 1", "RENAME b a"], "PTTL a"),
+        (0, &["SET other k PXAT 1"], "PTTL k"),
+        (1, &["SET a v PXAT 1", "SET b v", "RENAME a c"], "PTTL c"),
+        (0, &["SET a v PXAT 1", "RENAME b a"], "PTTL b"),
+    ] {
+        let error = result(set, requests, asks).unwrap_err();
+        assert!(error.contains("the deadline must be set by an earlier step that writes the same key"), "{requests:?}: {error}");
+    }
+}
+
 #[test]
 fn passwords_are_not_shown() {
     let secret = "hidden-secret";

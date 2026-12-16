@@ -48,9 +48,13 @@ impl Ctx<'_> {
 
     /// The string at a key, `None` if there is none
     fn read_text(&self, key: &[u8]) -> Result<Option<Bytes>, Reply> {
-        let Some(entry) = self.read(key) else { return Ok(None) };
-        let text = entry.value.as_text();
-        text.map(Some).ok_or_else(|| error("WRONGTYPE Operation against a key holding the wrong kind of value"))
+        self.read(key).map(|entry| text_of(&entry)).transpose()
+    }
+
+    /// The string at a key that is about to be changed, and its deadline. As in Redis neither a hit nor a miss.
+    fn old_text(&self, key: &[u8]) -> Result<(Option<Bytes>, Option<u64>), Reply> {
+        let Some(entry) = self.db().peek(key, self.now) else { return Ok((None, None)) };
+        Ok((Some(text_of(&entry)?), entry.expiry.map(|deadline| deadline.as_millis())))
     }
 
     fn set_text(&mut self, key: &Bytes, value: Bytes, expiry_ms: Option<u64>) {
@@ -61,6 +65,10 @@ impl Ctx<'_> {
     fn delete(&mut self, key: &Bytes) {
         self.changes.push(BatchEntry::delete(key.clone(), 0).in_db(self.session.db));
     }
+}
+
+fn text_of(entry: &KeyEntry) -> Result<Bytes, Reply> {
+    entry.value.as_text().ok_or_else(|| error("WRONGTYPE Operation against a key holding the wrong kind of value"))
 }
 
 /// The handler for a name as in the metadata: `get`, `client|id`
@@ -83,10 +91,27 @@ pub fn handler(name: &str) -> Option<Handler> {
         "ttl" => keys::ttl,
         "info" => server::info,
         "shutdown" => server::shutdown,
+        "append" => strings::append,
+        "decr" => strings::decr,
+        "decrby" => strings::decrby,
         "get" => strings::get,
+        "getdel" => strings::getdel,
+        "getex" => strings::getex,
+        "getrange" | "substr" => strings::getrange,
+        "getset" => strings::getset,
+        "incr" => strings::incr,
+        "incrby" => strings::incrby,
+        "incrbyfloat" => strings::incrbyfloat,
+        "lcs" => strings::lcs,
         "mget" => strings::mget,
         "mset" => strings::mset,
+        "msetnx" => strings::msetnx,
+        "psetex" => strings::psetex,
         "set" => strings::set,
+        "setex" => strings::setex,
+        "setnx" => strings::setnx,
+        "setrange" => strings::setrange,
+        "strlen" => strings::strlen,
         _ => return None,
     })
 }
@@ -138,7 +163,7 @@ fn head(arg: &[u8], max: usize) -> &[u8] {
 }
 
 /// Whether an argument is this option, in any case. Like Redis it looks no further than a zero byte.
-pub(crate) fn is(arg: &[u8], word: &str) -> bool {
+pub fn is(arg: &[u8], word: &str) -> bool {
     head(arg, word.len() + 1).eq_ignore_ascii_case(word.as_bytes())
 }
 

@@ -303,6 +303,66 @@ async fn several_keys() {
     }
 }
 
+/// Lengths are checked before anything is allocated. The 10 stands for 512 MiB.
+#[tokio::test]
+async fn longest_value() {
+    const TOO_LONG: &str = "-ERR string exceeds maximum allowed size (proto-max-bulk-len)";
+    let s = server_with(EngineConfig { max_value: 10, ..config(None) });
+    let c = &mut s.engine.connect();
+    check(&s.engine, c, &[
+        ("SET k 12345 PX 1000", "+OK"),
+        ("APPEND k 678901", TOO_LONG),
+        ("SETRANGE k 10 x", TOO_LONG),
+        ("SETRANGE k 9 xy", TOO_LONG),
+        ("SETRANGE k 9223372036854775807 x", TOO_LONG),
+        ("SETRANGE none 10 x", TOO_LONG),
+        ("GET none", "$-1"),
+        ("GET k", "$5\r\n12345"),
+        ("PTTL k", ":1000"),
+        ("APPEND k 67890", ":10"),
+        ("APPEND k x", TOO_LONG),
+        ("SETRANGE k 9 x", ":10"),
+        ("GET k", "$10\r\n123456789x"),
+    ]);
+}
+
+/// Its table has 4 bytes for each pair of positions, one more than there are bytes.
+#[tokio::test]
+async fn largest_lcs_table() {
+    const TOO_LARGE: &str = "-ERR Insufficient memory, transient memory for LCS exceeds proto-max-bulk-len";
+    let s = server_with(EngineConfig { max_value: 4 * 3 * 4, ..config(None) });
+    let c = &mut s.engine.connect();
+    check(&s.engine, c, &[("MSET two ab three xab four xxab", "+OK"), ("LCS two three", "$2\r\nab"), ("LCS two four", TOO_LARGE), ("LCS three three LEN", TOO_LARGE)]);
+}
+
+/// As in Redis, only commands that answer with the value count.
+#[tokio::test]
+async fn hits_and_misses() {
+    let s = server();
+    let c = &mut s.engine.connect();
+    for (line, hits, misses) in [
+        ("SETNX k 1", 0, 0), ("INCR k", 0, 0), ("INCRBYFLOAT k 1", 0, 0), ("APPEND k 1", 0, 0), ("SETRANGE k 0 1", 0, 0), ("MSETNX k 1", 0, 0),
+        ("STRLEN k", 1, 0), ("GETRANGE k 0 1", 1, 0), ("GETSET k 1", 1, 0), ("GETEX k PX 1", 1, 0), ("LCS k none", 1, 1), ("GETDEL k", 1, 0), ("GETDEL k", 0, 1),
+    ] {
+        let count = || (s.engine.stats().keyspace_hits.load(Ordering::Relaxed), s.engine.stats().keyspace_misses.load(Ordering::Relaxed));
+        let before = count();
+        run(&s.engine, c, line);
+        assert_eq!(count(), (before.0 + hits, before.1 + misses), "{line}");
+    }
+}
+
+#[tokio::test]
+async fn getex_sets_the_deadline() {
+    let s = server();
+    let c = &mut s.engine.connect();
+    check(&s.engine, c, &[("SET k v", "+OK"), ("GETEX k PXAT 1000001", "$1\r\nv"), ("PTTL k", ":1"), ("GETEX k PXAT 1000000", "$1\r\nv")]);
+    assert_eq!(s.databases[0].len(), 0, "a deadline of now deletes at once");
+    check(&s.engine, c, &[("SET k v", "+OK")]);
+    let before = s.engine.journal().index();
+    check(&s.engine, c, &[("GETEX k", "$1\r\nv"), ("GETEX k PERSIST", "$1\r\nv"), ("GETEX none PX 5", "$-1")]);
+    assert_eq!(s.engine.journal().index(), before, "nothing was written");
+}
+
 #[tokio::test]
 async fn mset_is_one_entry() {
     let s = server();
@@ -317,7 +377,7 @@ async fn error_replies_change_nothing() {
     let s = server();
     let c = &mut s.engine.connect();
     let before = s.engine.journal().index();
-    check(&s.engine, c, &[("SET k v BAD", SYNTAX), ("MSET a 1 b", "-ERR wrong number of arguments for 'mset' command")]);
+    check(&s.engine, c, &[("SET k v BAD", SYNTAX), ("MSET a 1 b", "-ERR wrong number of arguments for 'mset' command"), ("MSETNX a 1 b", "-ERR wrong number of arguments for 'msetnx' command")]);
     assert_eq!(s.engine.journal().index(), before);
     assert_eq!(s.databases[0].len(), 0);
 }
@@ -338,9 +398,11 @@ async fn expired_is_missing() {
         ("PTTL k", ":-2"),
         ("DEL k", ":0"),
         ("SET k v XX", "$-1"),
+        ("GETEX k PXAT 0", "$-1"),
+        ("GETDEL k", "$-1"),
     ]);
     assert_eq!(s.engine.journal().index(), before, "nothing was written");
-    check(&s.engine, c, &[("SET k v NX KEEPTTL", "+OK"), ("TTL k", ":-1")]);
+    check(&s.engine, c, &[("SET k v NX KEEPTTL", "+OK"), ("TTL k", ":-1"), ("SET k 5 PXAT 1", "+OK"), ("INCR k", ":1"), ("TTL k", ":-1"), ("SET k v PXAT 1", "+OK"), ("APPEND k w", ":1"), ("TTL k", ":-1")]);
 }
 
 #[tokio::test]

@@ -36,7 +36,7 @@ pub fn run(case: &Case, trove: u16, reference: u16) -> Result<(), String> {
                 let mut own = Own { trove, reference, version, declared, conns: Vec::new(), failure: None };
                 let result = run(&mut own);
                 // Also one that the case ignored
-                own.failure.take().map_or(result, Err).and_then(|()| match own.declared.iter().find(|d| !d.met) {
+                result.and_then(|()| own.failure.take().map_or(Ok(()), Err)).and_then(|()| match own.declared.iter().find(|d| !d.met) {
                     Some(d) => Err(format!("declared, but never sent to Trove and answered: {}", show_args(&d.args))),
                     None if own.has_unread_replies() => Err("a declared request whose reply was not read, or a reply too many".into()),
                     None => Ok(()),
@@ -169,7 +169,10 @@ fn check(steps: &[Step], answers: &[[Answer; 2]]) -> Result<(), String> {
     }
     let equal = match (step.rule, ours, theirs) {
         (Rule::Deadline { step: set, ttl }, Some((_, ours)), Some((_, theirs))) => {
-            let set = answers.get(set).filter(|_| set < at).ok_or("the deadline must be set by an earlier step")?;
+            if set >= at || !sets_deadline_of(steps, answers, set, at) {
+                return Err("the deadline must be set by an earlier step that writes the same key".into());
+            }
+            let set = &answers[set];
             check_deadline(step, ttl, &set[0], trove, ours).map_err(|e| format!("Trove: {e}"))?;
             check_deadline(step, ttl, &set[1], reference, theirs).map_err(|e| format!("reference: {e}"))?;
             true
@@ -210,6 +213,45 @@ fn allowed(step: &Step) -> bool {
         Rule::Deadline { .. } => [&b"TTL"[..], b"PTTL", b"EXPIRETIME", b"PEXPIRETIME"].contains(&&name[..]),
         Rule::Command => name == b"COMMAND",
     }
+}
+
+/// Whether the step `set` has set the deadline that the step `asks` reads: it gives the same key a time, and was done.
+/// A key made by RENAME or COPY has the deadline of the old one.
+fn sets_deadline_of(steps: &[Step], answers: &[[Answer; 2]], set: usize, asks: usize) -> bool {
+    fn args_of(step: &Step) -> &[Vec<u8>] {
+        if let Send::Args(args) = &step.send { args } else { &[] }
+    }
+    // Both servers have answered the same, or the case would have ended there.
+    let done = |step: usize| matches!(&answers[step][0].reply, Ok(Some((_, reply))) if !is_error(reply) && !matches!(reply, RespFrame::Integer(0)));
+    let Some(mut key) = args_of(&steps[asks]).get(1) else { return false };
+    for step in (set + 1..asks).rev() {
+        if let [name, old, new, ..] = args_of(&steps[step]) {
+            if [&b"RENAME"[..], b"RENAMENX", b"COPY"].contains(&&name.to_ascii_uppercase()[..]) && key == new && done(step) {
+                key = old;
+            }
+        }
+    }
+    let args = args_of(&steps[set]);
+    let name = args.first().map(|name| name.to_ascii_uppercase()).unwrap_or_default();
+    const TIMES: [&str; 4] = ["EX", "PX", "EXAT", "PXAT"];
+    let is_one = |arg: &[u8], words: &[&str]| words.iter().any(|word| commands::is(arg, word));
+    let (mut options, mut rest) = (Vec::new(), args.iter().skip(if name == b"SET" { 3 } else { 2 }));
+    while let Some(option) = rest.next() {
+        options.push(option);
+        if is_one(option, &TIMES) {
+            rest.next();
+        }
+    }
+    let has = |words: &[&str]| options.iter().any(|option| is_one(option, words));
+    let has_time = match &name[..] {
+        b"SETEX" | b"PSETEX" | b"EXPIRE" | b"PEXPIRE" | b"EXPIREAT" | b"PEXPIREAT" => true,
+        b"SET" | b"GETEX" => has(&TIMES),
+        _ => false,
+    };
+    // Null: SET has not met its condition, or GETEX has found no key. With GET it is the old value: NX wants none, XX one.
+    let null = matches!(&answers[set][0].reply, Ok(Some((raw, _))) if raw == b"$-1\r\n" || raw == b"_\r\n");
+    let written = if has(&["GET"]) && !has(&["XX"]) { null || !has(&["NX"]) } else { !null };
+    has_time && args[1] == *key && done(set) && written
 }
 
 fn supported(name: &str) -> bool {

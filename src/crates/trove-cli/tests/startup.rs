@@ -96,7 +96,6 @@ fn password_files() {
     hash(b"\0\xff");
 }
 
-/// `<(...)` of a shell is a pipe: its content can be read only once.
 #[test]
 fn debug_hides_the_password() {
     let dir = tempfile::tempdir().unwrap();
@@ -111,6 +110,7 @@ fn debug_hides_the_password() {
     assert!(!text.contains(&list) && !text.to_lowercase().contains(&hex), "{text}");
 }
 
+/// `<(...)` of a shell is a pipe: its content can be read only once.
 #[tokio::test(flavor = "multi_thread")]
 async fn password_from_a_pipe() {
     let dir = tempfile::tempdir().unwrap();

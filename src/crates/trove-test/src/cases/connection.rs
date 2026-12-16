@@ -303,17 +303,26 @@ fn client_id(own: &mut Own) -> Result<(), String> {
 /// Sends the request to both servers, as connections `conns`. The replies must only differ in the id,
 /// which must be the one CLIENT ID tells.
 fn same_hello(own: &mut Own, conns: [usize; 2], request: &str) -> Result<(), String> {
-    let mut replies = Vec::new();
-    for conn in conns {
-        let reply = own.reply(conn, request)?.0;
-        let own_id = own.reply(conn, "CLIENT ID")?.0;
+    // Both, also if one server fails, so that the text can show both
+    let replies = conns.map(|conn| [request, "CLIENT ID"].map(|line| own.reply(conn, line).map(|(raw, _)| raw)));
+    // Without the id, which must be that of the connection
+    let without_id = |replies: &[Result<Vec<u8>, String>; 2]| {
+        let [Ok(reply), Ok(own_id)] = replies else { return None };
         let entry = [b"$2\r\nid\r\n", &own_id[..]].concat();
-        let Some(at) = reply.windows(entry.len()).position(|part| part == entry) else {
-            return Err(format!("{}: {} without the id {}", show_line(request), reply.escape_ascii(), own_id.escape_ascii()));
-        };
-        replies.push([&reply[..at], b"(id)", &reply[at + entry.len()..]].concat());
+        let at = reply.windows(entry.len()).position(|part| part == entry)?;
+        Some([&reply[..at], b"(id)", &reply[at + entry.len()..]].concat())
+    };
+    match (without_id(&replies[0]), without_id(&replies[1])) {
+        (Some(trove), Some(reference)) => same(&[trove, reference]).map_err(|e| format!("{}: {e}", show_line(request))),
+        _ => {
+            let shown = |reply| match reply {
+                Ok::<Vec<u8>, String>(raw) => raw.escape_ascii().to_string(),
+                Err(error) => error,
+            };
+            let [trove, reference] = replies.map(|replies| replies.map(shown).join(", CLIENT ID "));
+            Err(format!("{}: no reply with the id of its connection\nTrove:     {trove}\nreference: {reference}", show_line(request)))
+        }
     }
-    same(&replies).map_err(|e| format!("{}: {e}", show_line(request)))
 }
 
 fn same(replies: &[Vec<u8>]) -> Result<(), String> {

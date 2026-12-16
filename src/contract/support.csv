@@ -13,7 +13,7 @@ ACL SAVE,planned,F006,Protocol,standalone,refused
 ACL SETUSER,planned,F006,Protocol,standalone,refused
 ACL USERS,planned,F006,Protocol,standalone,refused
 ACL WHOAMI,planned,F006,Protocol,standalone,refused
-APPEND,planned,F009,Engine,standalone,refused
+APPEND,supported,F009,Engine,standalone,append;strings_binary;strings_on_expired
 ASKING,planned,F014,Engine,standalone,refused
 AUTH,supported,F006,Protocol,standalone,auth_without_password;auth
 BGREWRITEAOF,planned,F023,Storage,standalone,refused
@@ -96,8 +96,8 @@ CONFIG SET,planned,F014,Engine,standalone,refused
 COPY,planned,F009,Engine,standalone,refused
 DBSIZE,planned,F009,Engine,standalone,refused
 DEBUG,planned,F014,Engine,standalone,refused
-DECR,planned,F009,Engine,standalone,refused
-DECRBY,planned,F009,Engine,standalone,refused
+DECR,supported,F009,Engine,standalone,decr
+DECRBY,supported,F009,Engine,standalone,decrby;strings_binary;strings_on_expired
 DEL,supported,F009,Engine,standalone,del;binary;binary_keys
 DISCARD,planned,F015,Engine,standalone,refused
 DUMP,planned,F009,Engine,standalone,refused
@@ -138,10 +138,10 @@ GEOSEARCH,planned,F011,Engine,standalone,refused
 GEOSEARCHSTORE,planned,F011,Engine,standalone,refused
 GET,supported,F009,Engine,standalone,get;binary
 GETBIT,planned,F012,Engine,standalone,refused
-GETDEL,planned,F009,Engine,standalone,refused
-GETEX,planned,F009,Engine,standalone,refused
-GETRANGE,planned,F009,Engine,standalone,refused
-GETSET,planned,F009,Engine,standalone,refused
+GETDEL,supported,F009,Engine,standalone,getdel;strings_binary;strings_on_expired
+GETEX,supported,F009,Engine,standalone,getex;getex_expired;getex_missing;getex_errors;strings_binary;strings_on_expired
+GETRANGE,supported,F009,Engine,standalone,getrange;strings_binary;strings_on_expired
+GETSET,supported,F009,Engine,standalone,getset;strings_binary;strings_on_expired
 HDEL,planned,F010,Engine,standalone,refused
 HELLO,supported,F005,Protocol,standalone,hello;hello_errors;hello_login
 HEXISTS,planned,F010,Engine,standalone,refused
@@ -159,9 +159,9 @@ HSET,planned,F010,Engine,standalone,refused
 HSETNX,planned,F010,Engine,standalone,refused
 HSTRLEN,planned,F010,Engine,standalone,refused
 HVALS,planned,F010,Engine,standalone,refused
-INCR,planned,F009,Engine,standalone,refused
-INCRBY,planned,F009,Engine,standalone,refused
-INCRBYFLOAT,planned,F009,Engine,standalone,refused
+INCR,supported,F009,Engine,standalone,incr;strings_binary;strings_on_expired
+INCRBY,supported,F009,Engine,standalone,incrby
+INCRBYFLOAT,supported,F009,Engine,standalone,incrbyfloat;incrbyfloat_bytes;strings_binary;strings_on_expired
 INFO,supported,F018,Engine,standalone,info;info_unknown_section
 KEYS,planned,F009,Engine,standalone,refused
 LASTSAVE,planned,F023,Storage,standalone,refused
@@ -173,7 +173,7 @@ LATENCY HISTOGRAM,planned,F018,Engine,standalone,refused
 LATENCY HISTORY,planned,F018,Engine,standalone,refused
 LATENCY LATEST,planned,F018,Engine,standalone,refused
 LATENCY RESET,planned,F018,Engine,standalone,refused
-LCS,planned,F009,Engine,standalone,refused
+LCS,supported,F009,Engine,standalone,lcs;lcs_errors;strings_binary;strings_on_expired
 LINDEX,planned,F010,Engine,standalone,refused
 LINSERT,planned,F010,Engine,standalone,refused
 LLEN,planned,F010,Engine,standalone,refused
@@ -206,7 +206,7 @@ MODULE UNLOAD,planned,F014,Engine,standalone,refused
 MONITOR,planned,F018,Engine,standalone,refused
 MOVE,planned,F009,Engine,standalone,refused
 MSET,supported,F009,Engine,standalone,mset;binary;binary_keys
-MSETNX,planned,F009,Engine,standalone,refused
+MSETNX,supported,F009,Engine,standalone,msetnx;msetnx_odd;strings_binary;strings_on_expired
 MULTI,planned,F015,Engine,standalone,refused
 OBJECT,planned,F014,Engine,standalone,refused
 OBJECT ENCODING,planned,F014,Engine,standalone,refused
@@ -224,7 +224,7 @@ PFDEBUG,planned,F012,Engine,standalone,refused
 PFMERGE,planned,F012,Engine,standalone,refused
 PFSELFTEST,planned,F012,Engine,standalone,refused
 PING,supported,F007,Protocol,standalone,ping
-PSETEX,planned,F009,Engine,standalone,refused
+PSETEX,supported,F009,Engine,standalone,psetex;strings_binary
 PSUBSCRIBE,planned,F017,Engine,standalone,refused
 PSYNC,planned,F035,Consensus,standalone,refused
 PTTL,supported,F027,Engine,standalone,ttl;binary
@@ -269,9 +269,9 @@ SDIFFSTORE,planned,F010,Engine,standalone,refused
 SELECT,supported,F007,Protocol,standalone,select
 SET,supported,F009,Engine,standalone,set;binary;binary_keys;numbers_as_text;set_expiry;set_expired;set_nx;set_xx;set_get;set_forbidden_pairs;set_errors;set_largest_deadline
 SETBIT,planned,F012,Engine,standalone,refused
-SETEX,planned,F009,Engine,standalone,refused
-SETNX,planned,F009,Engine,standalone,refused
-SETRANGE,planned,F009,Engine,standalone,refused
+SETEX,supported,F009,Engine,standalone,setex;strings_binary
+SETNX,supported,F009,Engine,standalone,setnx;strings_binary;strings_on_expired
+SETRANGE,supported,F009,Engine,standalone,setrange;strings_binary;strings_on_expired
 SHUTDOWN,supported,F014,Engine,standalone,shutdown;shutdown_errors
 SINTER,planned,F010,Engine,standalone,refused
 SINTERCARD,planned,F010,Engine,standalone,refused
@@ -294,9 +294,9 @@ SRANDMEMBER,planned,F010,Engine,standalone,refused
 SREM,planned,F010,Engine,standalone,refused
 SSCAN,planned,F010,Engine,standalone,refused
 SSUBSCRIBE,planned,F017,Engine,standalone,refused
-STRLEN,planned,F009,Engine,standalone,refused
+STRLEN,supported,F009,Engine,standalone,strlen;strings_binary;strings_on_expired
 SUBSCRIBE,planned,F017,Engine,standalone,refused
-SUBSTR,planned,F009,Engine,standalone,refused
+SUBSTR,supported,F009,Engine,standalone,substr;strings_binary
 SUNION,planned,F010,Engine,standalone,refused
 SUNIONSTORE,planned,F010,Engine,standalone,refused
 SUNSUBSCRIBE,planned,F017,Engine,standalone,refused

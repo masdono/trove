@@ -171,6 +171,10 @@ fn requests_of(case: &Case) -> Vec<(&Vec<Vec<u8>>, Covers)> {
     }
 }
 
+fn no_option(option: &str) -> String {
+    format!("no successful case with {option}: there is none, its step does not list {option}, {option} is not in an option's place, or the row does not name the case")
+}
+
 /// What is missing for a supported command
 fn missing(command: &metadata::Command, cases: &[&Case]) -> Vec<String> {
     let mut errors = Vec::new();
@@ -214,7 +218,7 @@ fn missing(command: &metadata::Command, cases: &[&Case]) -> Vec<String> {
             successes.iter().any(|(args, listed)| listed.iter().any(|word| word.eq_ignore_ascii_case(option)) && used(args))
         };
         if !covered {
-            errors.push(format!("no successful case with {option}"));
+            errors.push(no_option(option));
         }
     }
     errors
@@ -322,8 +326,8 @@ fn a_supported_command_needs_its_handler_and_cases() {
         ("GET", "supported", "get;nowhere", "GET: there is no case nowhere"),
         // A case that is not in the row does not count.
         ("GET", "supported", "mget", "GET: no successful case\nGET: no case with a wrong number of arguments"),
-        ("SET", "supported", "set", &["EX", "EXAT", "GET", "KEEPTTL", "NX", "PX", "PXAT", "XX"].map(|o| format!("SET: no successful case with {o}")).join("\n")),
-        ("SHUTDOWN", "supported", "shutdown", "SHUTDOWN: no successful case with ABORT"),
+        ("SET", "supported", "set", &["EX", "EXAT", "GET", "KEEPTTL", "NX", "PX", "PXAT", "XX"].map(|o| format!("SET: {}", no_option(o))).join("\n")),
+        ("SHUTDOWN", "supported", "shutdown", &format!("SHUTDOWN: {}", no_option("ABORT"))),
         ("CLIENT", "supported", "client_name", "CLIENT: no case without a subcommand\nCLIENT: no case with an unknown subcommand"),
     ] {
         assert_eq!(check(&changed(name, status, cases), &all).unwrap_err(), error);
@@ -366,7 +370,7 @@ fn options_count_only_in_their_place() {
     // An option counts only if its step lists it, too.
     let set = |options| steps("set", vec![cmd("SET k v NX").ok(options)]);
     let set_command = metadata::find(b"SET").unwrap();
-    let lacks_nx = |case: Case| missing(set_command, &[&case]).contains(&"no successful case with NX".to_string());
+    let lacks_nx = |case: Case| missing(set_command, &[&case]).contains(&no_option("NX"));
     assert!(lacks_nx(set(&[])) && lacks_nx(steps("set", vec![cmd("SET NX v").ok(&["NX"])])) && !lacks_nx(set(&["NX"])));
 }
 
