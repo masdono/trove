@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::sleep;
 
@@ -84,6 +84,30 @@ async fn a_held_sync_fails() {
     expect_end(&mut client).await;
     expect_end(&mut reader).await;
     assert_eq!(server.end().await.0, 1);
+}
+
+/// The server stops after the pause, so that no later command can wait in place of the SET.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_keeps_the_wait() {
+    let server = TestServer::start(|settings, _| settings.sweep = false);
+    let mut other = server.connect().await;
+    slow_keys(&mut other).await;
+    fault(&server.data(), "sync=hold");
+    const COUNT: usize = 3000;
+    let (mut client, connection) = server.serve_once(&[b"SET a 1\r\n", &SLOW.repeat(COUNT)[..]].concat()).await;
+    assert_eq!(server.server.waiting(), 0, "it paused before the wait");
+    server.server.stop();
+    tokio::spawn(connection);
+    wait_for_hit(&server.data(), "sync=hold").await;
+    server.waiting(1).await;
+    expect_nothing(&mut client).await;
+    fault(&server.data(), "");
+    expect(&mut client, b"+OK\r\n").await;
+    let mut replies = Vec::new();
+    within(10, "the replies", client.read_to_end(&mut replies)).await.unwrap();
+    let count = replies.len() / SLOW_REPLY.len();
+    assert!(count < COUNT && replies == SLOW_REPLY.repeat(count), "{count}");
+    server.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

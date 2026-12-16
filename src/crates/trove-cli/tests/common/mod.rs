@@ -4,7 +4,9 @@
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Stdio;
+use std::task::Poll;
 use std::time::Duration;
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
@@ -100,6 +102,20 @@ impl TestServer {
         (client, tokio::task::spawn_blocking(|| tokio::runtime::Handle::current().block_on(connection)))
     }
 
+    /// A connection that has all of `pipeline` as its input and was polled once, until it paused.
+    /// It goes on only when the caller runs the future.
+    pub async fn serve_once(&self, pipeline: &[u8]) -> (DuplexStream, Pin<Box<dyn Future<Output = ()> + Send>>) {
+        assert!(pipeline.len() <= 64 << 10, "more than one read");
+        let (client, theirs) = tokio::io::duplex(1 << 20);
+        let (reader, writer) = tokio::io::split(theirs);
+        let input = std::io::Cursor::new(pipeline.to_vec()).chain(reader);
+        let mut connection: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(self.server.serve(tokio::io::join(input, writer)));
+        // Without the budget of tokio, which can end a poll, too
+        let polled = std::future::poll_fn(|cx| Poll::Ready(connection.as_mut().poll(cx)));
+        assert!(tokio::task::unconstrained(polled).await.is_pending());
+        (client, connection)
+    }
+
     pub async fn waiting(&self, count: usize) {
         within(10, "groups that wait for the journal", async {
             while self.server.waiting() != count {
@@ -123,7 +139,7 @@ impl TestServer {
 /// The real program
 pub struct Program {
     pub child: Child,
-    address: String,
+    pub address: String,
     /// Kept open, so that the program can go on logging
     _log: Lines<BufReader<ChildStderr>>,
 }
@@ -134,11 +150,15 @@ impl Program {
     }
 
     /// `command` runs the program with the arguments that are added here.
-    pub async fn run(mut command: Command, data: &Path) -> Self {
+    pub async fn run(command: Command, data: &Path) -> Self {
+        Self::run_with_workers(command, data, 2).await
+    }
+
+    pub async fn run_with_workers(mut command: Command, data: &Path, workers: usize) -> Self {
         let mut child = command
             .args(["--bind", "127.0.0.1:0", "--data-dir", data.to_str().unwrap()])
             .env_clear()
-            .env("TOKIO_WORKER_THREADS", "2")
+            .env("TOKIO_WORKER_THREADS", workers.to_string())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
@@ -188,6 +208,12 @@ pub async fn info(client: &mut TcpStream, section: &str) -> String {
     .await
 }
 
+/// Commands that were run before this one
+pub async fn commands(client: &mut TcpStream) -> usize {
+    let text = info(client, "stats").await;
+    text.lines().find_map(|line| line.strip_prefix("total_commands_processed:")).unwrap().parse().unwrap()
+}
+
 async fn until(stream: &mut TcpStream, end: &[u8]) -> String {
     let mut got = Vec::new();
     while !got.ends_with(end) {
@@ -228,4 +254,14 @@ pub async fn expect_nothing(stream: &mut (impl AsyncRead + Unpin)) {
 
 pub fn set(key: &str, len: usize) -> Vec<u8> {
     [format!("*3\r\n$3\r\nSET\r\n${}\r\n{key}\r\n${len}\r\n", key.len()).into_bytes(), vec![b'v'; len], b"\r\n".to_vec()].concat()
+}
+
+/// A command that takes a while in a server with `slow_keys`, and its reply
+pub const SLOW: &[u8] = b"KEYS nothing*\r\n";
+pub const SLOW_REPLY: &[u8] = b"*0\r\n";
+
+pub async fn slow_keys(client: &mut TcpStream) {
+    let request: String = (0..1000).map(|i| format!(" key:{i} v")).collect();
+    client.write_all(format!("MSET{request}\r\n").as_bytes()).await.unwrap();
+    expect(client, b"+OK\r\n").await;
 }

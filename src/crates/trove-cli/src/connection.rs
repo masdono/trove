@@ -6,8 +6,9 @@ use std::io::{ErrorKind, Result};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
+use tokio::task::yield_now;
 use tokio::time::{sleep_until, timeout, Instant};
-use trove_core::engine::After;
+use trove_core::engine::{After, Turn};
 use trove_core::session::Session;
 use trove_protocol::{Limits, Reply, ReplyWriter, RequestParser, RespVersion};
 use trove_storage::journal::Appended;
@@ -24,6 +25,9 @@ const LINGER: Duration = Duration::from_secs(1);
 /// latest, counted from the beginning of the stop. With `LINGER` it must fit into the limit of the stop.
 const STOP_STALL: Duration = Duration::from_secs(2);
 const STOP_SEND: Duration = Duration::from_secs(7);
+/// For how long a connection runs requests, and may keep the engine to itself, before it gives
+/// others the chance to go first. Checked between two requests.
+const TURN: Duration = Duration::from_micros(200);
 
 /// Requests that were run together: their replies, and the highest entry one of them waits for
 #[derive(Default)]
@@ -45,6 +49,15 @@ impl Group {
         self.len += reply.encoded_len(version, CHUNK);
         self.replies.push((reply, version));
     }
+}
+
+/// What a connection does after `execute`
+enum Next {
+    /// Let others go first, then run more requests of the same group
+    Pause,
+    Send,
+    /// Send, then close
+    Close,
 }
 
 struct Connection<'a, S> {
@@ -77,7 +90,13 @@ impl<S: AsyncRead + AsyncWrite> Connection<'_, S> {
     async fn run(&mut self) -> Result<()> {
         loop {
             let mut group = Group::default();
-            let close = self.execute(&mut group)?;
+            let close = loop {
+                match self.execute(&mut group)? {
+                    Next::Pause => yield_now().await,
+                    Next::Send => break false,
+                    Next::Close => break true,
+                }
+            };
             if self.later.is_empty() {
                 // Both may have grown with the last pipeline. While the connection waits for input,
                 // what is left is at most an unfinished line of 64 KiB.
@@ -107,46 +126,60 @@ impl<S: AsyncRead + AsyncWrite> Connection<'_, S> {
         }
     }
 
-    /// Runs complete requests until none is left or their replies fill a chunk. True: close after
-    /// the replies. An error: close at once.
-    fn execute(&mut self, group: &mut Group) -> Result<bool> {
+    /// Runs complete requests until none is left, their replies fill a chunk or the time is up.
+    /// An error: close at once.
+    fn execute(&mut self, group: &mut Group) -> Result<Next> {
+        let shared = self.shared;
+        // Not the clock of tokio, which tests can stop
+        let started = std::time::Instant::now();
+        let mut first = true;
+        let mut turn: Option<Turn> = None;
         while group.len < CHUNK {
             // The engine would refuse a request, but input that is none can be long, too.
-            if self.shared.stopping.load(Ordering::SeqCst) {
-                return Ok(true);
+            if shared.stopping.load(Ordering::SeqCst) {
+                return Ok(Next::Close);
             }
-            let limits = Limits { logged_in: self.session.logged_in(), max_request: self.shared.max_request };
+            // Not before the first request, so that every turn gets somewhere
+            if !std::mem::take(&mut first) && started.elapsed() >= TURN {
+                return Ok(Next::Pause);
+            }
+            let limits = Limits { logged_in: self.session.logged_in(), max_request: shared.max_request };
             let args = match self.parser.next(&mut self.input, &limits) {
                 Ok(Some(args)) => args,
-                Ok(None) => match self.later.pop_front() {
-                    Some(chunk) => {
-                        self.input.extend_from_slice(&chunk);
-                        continue;
-                    }
-                    None => return Ok(false),
-                },
+                Ok(None) => {
+                    turn = None;
+                    let Some(chunk) = self.later.pop_front() else { return Ok(Next::Send) };
+                    self.input.extend_from_slice(&chunk);
+                    continue;
+                }
                 Err(error) => {
                     // Errors look the same in both versions.
                     group.reply(Reply::Error([b"ERR ", &error.0[..]].concat().into()), RespVersion::V2);
-                    return Ok(true);
+                    return Ok(Next::Close);
                 }
             };
-            let outcome = self.shared.engine.execute(&mut self.session, &args, group.wait);
+            let engine = turn.get_or_insert_with(|| shared.engine.turn());
+            let outcome = engine.execute(&mut self.session, &args, group.wait);
+            if args.len() > 1000 {
+                // Freeing up to a million arguments takes a while.
+                turn = None;
+            }
             group.add(outcome.wait);
             if let Some(reply) = outcome.reply {
                 group.reply(reply, outcome.version);
             }
             match outcome.after {
                 After::Continue => {}
-                After::Close => return Ok(true),
+                After::Close => return Ok(Next::Close),
                 After::Drop => return Err(ErrorKind::ConnectionAborted.into()),
                 After::Shutdown => {
-                    self.shared.stop();
-                    return Ok(true);
+                    drop(turn);
+                    shared.stop();
+                    return Ok(Next::Close);
                 }
             }
         }
-        Ok(false)
+        Ok(Next::Send)
     }
 
     /// Sends the replies, and reads meanwhile: a client may send a long pipeline before it reads.

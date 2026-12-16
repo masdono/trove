@@ -68,13 +68,13 @@ The unused files in `trove-cli/src/server/` are deleted. They are not compiled t
 
 ## Running a command
 
-1. The engine takes its lock, reads the clock once, and uses that time for the whole command.
+1. With the engine's lock held, the engine reads the clock once and uses that time for the whole command.
 2. Checks, in this order: the command exists; the number of arguments; the connection is logged in (AUTH, HELLO,
    QUIT and RESET do not need that); the journal works; memory (see Memory).
 3. The handler reads the keyspace and returns a reply and a list of changes. It changes nothing itself.
 4. All changes of a command go into one journal batch, which is applied to memory after it was appended. So a
    command happens completely or not at all, also after a crash. An error reply comes without changes.
-5. The engine notes the journal position of that moment and releases the lock.
+5. The engine notes the journal position of that moment. The connection may keep the lock for its next command (see Turns).
 6. Before the reply is sent, the connection waits until that position is synced. This applies to reads too, so
    nobody sees data that a crash could undo. Other sync policies of the storage crate are not offered.
 
@@ -82,6 +82,10 @@ The unused files in `trove-cli/src/server/` are deleted. They are not compiled t
 the collected replies reach 64 KiB. Then it waits once, for the highest position that any of them needs, and sends
 them. A later command that needs no wait does not cancel the wait of an earlier one. Replies are encoded and sent in pieces of about 64 KiB, and values in them are shared with the
 keyspace, so `MGET k k k …` with a large value needs little memory.
+
+**Turns.** A connection that has run requests for 0.2 ms releases the engine's lock and gives others the chance to run, then goes on with
+the same collection of replies. Nothing is sent or waited for because of this. The time is checked between two requests, so one
+slow command still takes as long as it takes. See `2026-12-16-overload-fairness-design.md`.
 
 While replies are being sent, the connection goes on reading, but not running, requests. So a client can
 send a long pipeline before it reads, as long as it fits into that allowance: before every read the connection checks how much unprocessed input it

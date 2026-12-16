@@ -1,7 +1,7 @@
 //! Runs commands, one at a time, and says what their replies have to wait for
 
 use bytes::Bytes;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, MutexGuard};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -113,17 +113,23 @@ impl Engine {
     /// Run one request; `args` starts with the command name. `pending` is the highest position that
     /// replies of this connection not yet sent wait for: if it is lost, nothing runs.
     pub fn execute(&self, session: &mut Session, args: &[Bytes], pending: Option<Appended>) -> Outcome {
-        self.execute_found(session, args, pending, commands::find)
+        self.turn().execute(session, args, pending)
+    }
+
+    /// Keeps all others out until it is dropped. Until then the same thread must not call
+    /// `execute`, `turn` or `sweep`, which would wait for it forever; `stop` is allowed.
+    pub fn turn(&self) -> Turn<'_> {
+        Turn { engine: self, lock: self.lock.lock() }
     }
 
     fn execute_found(
         &self,
+        _lock: &mut MutexGuard<'_, ()>,
         session: &mut Session,
         args: &[Bytes],
         pending: Option<Appended>,
         find: fn(&[Bytes]) -> Result<Found, Reply>,
     ) -> Outcome {
-        let _guard = self.lock.lock();
         // Read once: a later failure is found by the wait for the journal.
         let failed = self.journal().has_failed();
         let silent = |session: &Session, after| Outcome { reply: None, version: session.version, wait: None, after };
@@ -218,6 +224,19 @@ impl Engine {
     }
 }
 
+/// The engine's lock, to run several requests without giving it back in between
+pub struct Turn<'a> {
+    engine: &'a Engine,
+    lock: MutexGuard<'a, ()>,
+}
+
+impl Turn<'_> {
+    /// As `Engine::execute`
+    pub fn execute(&mut self, session: &mut Session, args: &[Bytes], pending: Option<Appended>) -> Outcome {
+        self.engine.execute_found(&mut self.lock, session, args, pending, commands::find)
+    }
+}
+
 #[cfg(all(test, feature = "faults"))]
 mod tests {
     use super::*;
@@ -270,7 +289,7 @@ mod tests {
         let set = engine.execute(session, &["SET".into(), "a".into(), "1".into()], None).wait;
         assert!(set.is_some());
         let path = Bytes::from(dir.path().to_str().unwrap().to_owned());
-        let outcome = engine.execute_found(session, &["PING".into(), path], None, find_failing);
+        let outcome = engine.execute_found(&mut engine.lock.lock(), session, &["PING".into(), path], None, find_failing);
         assert_eq!((outcome.reply, outcome.wait), (Some(Reply::Status("PONG")), set));
         assert!(engine.journal().wait_durable(set.unwrap()).await.is_err());
     }
