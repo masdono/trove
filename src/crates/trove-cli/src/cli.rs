@@ -80,13 +80,18 @@ fn has_password(command: &[impl AsRef<[u8]>]) -> bool {
 /// What is shown of the reply to a login. Only texts of our own: the server may repeat the password anywhere in its reply.
 fn login_reply(command: &[u8], reply: &RespFrame) -> RespFrame {
     const WRONG: &str = "WRONGPASS invalid username-password pair or user is disabled.";
-    const NOT_NEEDED: &str = "ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?";
+    const EXACT: [&str; 3] = [
+        "ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?",
+        "ERR max number of clients reached",
+        "NOPROTO unsupported protocol version",
+    ];
+    const HIDDEN: &str = "ERR the reply of the server is not shown, because it may repeat the password";
     match reply {
         RespFrame::Map(Some(_)) | RespFrame::Array(Some(_)) if command.eq_ignore_ascii_case(b"hello") => RespFrame::SimpleString("OK".into()),
         RespFrame::SimpleString(text) if text == "OK" => RespFrame::SimpleString("OK".into()),
         RespFrame::Error(text) | RespFrame::BulkError(text) if text.starts_with(b"WRONGPASS") => RespFrame::error(WRONG),
-        RespFrame::Error(text) | RespFrame::BulkError(text) if text == NOT_NEEDED => RespFrame::error(NOT_NEEDED),
-        _ => RespFrame::error("ERR the reply of the server is not shown, because it may repeat the password"),
+        RespFrame::Error(text) | RespFrame::BulkError(text) => RespFrame::error(EXACT.into_iter().find(|known| text == known).unwrap_or(HIDDEN)),
+        _ => RespFrame::error(HIDDEN),
     }
 }
 
@@ -331,7 +336,14 @@ fn run(options: Options, command: &[&[u8]]) -> Result<bool, String> {
             }
             Some(args) if args.is_empty() => {}
             Some(args) if args[0].eq_ignore_ascii_case(b"quit") || args[0].eq_ignore_ascii_case(b"exit") => return Ok(good),
-            Some(args) => good &= client.run(&args, terminal)?,
+            Some(args) => {
+                let succeeded = client.run(&args, terminal)?;
+                good &= succeeded;
+                // The next line is meant for the other database. Who types sees the error in time.
+                if !succeeded && args[0].eq_ignore_ascii_case(b"select") && !stdin.is_terminal() {
+                    return Ok(false);
+                }
+            }
         }
     }
 }

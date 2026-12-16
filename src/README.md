@@ -79,7 +79,8 @@ unknown. There are 16 databases.
 ## trove-cli
 
 `trove-cli [-h host] [-p port] [-n db] [-3] [command ...]` sends one command. Without a command it reads commands from
-stdin, one per line. `--help` shows all options.
+stdin, one per line. If a SELECT from a file or pipe gets an error reply, it stops with exit code 1, so that the next line
+does not run on the wrong database. `--help` shows all options.
 
 Other users of the machine can see the arguments of a program. AUTH, and HELLO with AUTH, are therefore refused as
 arguments. Safe ways to log in:

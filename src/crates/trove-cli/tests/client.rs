@@ -4,6 +4,7 @@ mod common;
 
 use common::{within, TestServer};
 use std::ffi::{OsStr, OsString};
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStringExt;
 use std::process::Stdio;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -331,9 +332,14 @@ async fn never_shows_a_password_in_the_reply_to_a_login() {
 
     // Replies that only look like a known one
     let wrong = "WRONGPASS invalid username-password pair or user is disabled.\n\n";
+    let hidden = "ERR the reply of the server is not shown, because it may repeat the password\n\n";
     for (line, reply, code, shown) in [
         ("auth hunter2\n", &b"-WRONGPASS hunter2\r\n"[..], 1, wrong),
         ("hello 3 auth default hunter2\n", b"-WRONGPASS invalid username-password pair or user is disabled. hunter2\r\n", 1, wrong),
+        ("auth hunter2\n", b"-ERR max number of clients reached\r\n", 1, "ERR max number of clients reached\n\n"),
+        ("auth hunter2\n", b"-ERR max number of clients reached hunter2\r\n", 1, hidden),
+        ("hello 4 auth default hunter2\n", b"-NOPROTO unsupported protocol version\r\n", 1, "NOPROTO unsupported protocol version\n\n"),
+        ("hello 4 auth default hunter2\n", b"-NOPROTO hunter2\r\n", 1, hidden),
         ("hello 3 auth default hunter2\n", b"%1\r\n+server\r\n+hunter2\r\n", 0, "OK\n"),
         ("hello 2 auth default hunter2\n", b"*2\r\n+server\r\n+hunter2\r\n", 0, "OK\n"),
     ] {
@@ -349,6 +355,32 @@ async fn never_shows_a_password_in_the_reply_to_a_login() {
     ping.env("TROVE_CLI_PASSWORD", "hunter2");
     let output = finish(ping, b"").await;
     assert!(output.code == Some(1) && output.err.contains("WRONGPASS invalid") && !output.err.contains("hunt"), "{}", output.err);
+}
+
+/// What follows is meant for the other database.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_select_stops_unless_it_was_typed() {
+    let server = TestServer::start(|_, _| {});
+    for line in ["select 99", "SELECT 99", "\"SeLect\" 99", "'select' x", "select"] {
+        let (code, out) = lines(&server, format!("{line}\nset wrong 1\n").as_bytes()).await;
+        assert!(code == 1 && out.starts_with(b"ERR ") && !out.ends_with(b"OK\n"), "{line}: {}", out.escape_ascii());
+        assert_eq!(run(&server, &["exists", "wrong"]).await, (0, "0\n".into()), "{line}");
+    }
+    assert_eq!(lines(&server, b"select 1\nset right 1\nselect 0\nexists right\n").await, (0, b"OK\nOK\nOK\n0\n".to_vec()));
+    let (code, out) = lines(&server, b"auth x\nhello 9\nhello 3 auth a b\nget\necho on\n").await;
+    assert!(code == 1 && out.ends_with(b"\non\n"), "{}", out.escape_ascii());
+
+    let (mut ours, mut theirs) = (0, 0);
+    // SAFETY: both point to an integer, and the other three may be null.
+    let opened = unsafe { libc::openpty(&mut ours, &mut theirs, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()) };
+    assert_eq!(opened, 0);
+    // SAFETY: openpty has just opened them, and nobody else has them.
+    let (ours, theirs) = unsafe { (std::fs::File::from_raw_fd(ours), OwnedFd::from_raw_fd(theirs)) };
+    std::io::Write::write_all(&mut &ours, b"select 99\necho on\n\x04").unwrap();
+    let child = command(server.server.port, &[]).stdin(theirs).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let output = within(20, "trove-cli at a terminal", child.wait_with_output()).await.unwrap();
+    assert_eq!((output.status.code(), output.stdout, output.stderr), (Some(1), b"ERR DB index is out of range\n\non\n".to_vec(), vec![]));
+    server.stop().await;
 }
 
 /// The password may be a word of the usual error.
@@ -376,7 +408,7 @@ async fn closed_stdout_ends_it_quietly() {
     let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
     ours.shutdown(std::net::Shutdown::Both).unwrap();
     let mut child = command(server.server.port, &[]);
-    let mut child = child.stdin(Stdio::piped()).stdout(std::os::fd::OwnedFd::from(theirs)).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = child.stdin(Stdio::piped()).stdout(OwnedFd::from(theirs)).stderr(Stdio::piped()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     stdin.write_all(b"ping\n").await.unwrap();
     // It ends although its input stays open.
