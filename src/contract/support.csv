@@ -15,7 +15,7 @@ ACL USERS,planned,F006,Protocol,standalone,refused
 ACL WHOAMI,planned,F006,Protocol,standalone,refused
 APPEND,planned,F009,Engine,standalone,refused
 ASKING,planned,F014,Engine,standalone,refused
-AUTH,planned,F006,Protocol,standalone,refused
+AUTH,supported,F006,Protocol,standalone,auth_without_password;auth
 BGREWRITEAOF,planned,F023,Storage,standalone,refused
 BGSAVE,planned,F023,Storage,standalone,refused
 BITCOUNT,planned,F012,Engine,standalone,refused
@@ -31,12 +31,12 @@ BRPOPLPUSH,planned,F016,Engine,standalone,refused
 BZMPOP,planned,F016,Engine,standalone,refused
 BZPOPMAX,planned,F016,Engine,standalone,refused
 BZPOPMIN,planned,F016,Engine,standalone,refused
-CLIENT,planned,F007,Protocol,standalone,refused
+CLIENT,supported,F007,Protocol,standalone,client
 CLIENT CACHING,planned,F008,Protocol,standalone,refused
-CLIENT GETNAME,planned,F007,Protocol,standalone,refused
+CLIENT GETNAME,supported,F007,Protocol,standalone,client_name
 CLIENT GETREDIR,planned,F008,Protocol,standalone,refused
 CLIENT HELP,planned,F007,Protocol,standalone,refused
-CLIENT ID,planned,F007,Protocol,standalone,refused
+CLIENT ID,supported,F007,Protocol,standalone,client_id;client
 CLIENT INFO,planned,F007,Protocol,standalone,refused
 CLIENT KILL,planned,F007,Protocol,standalone,refused
 CLIENT LIST,planned,F007,Protocol,standalone,refused
@@ -44,8 +44,8 @@ CLIENT NO-EVICT,planned,F007,Protocol,standalone,refused
 CLIENT NO-TOUCH,planned,F007,Protocol,standalone,refused
 CLIENT PAUSE,planned,F007,Protocol,standalone,refused
 CLIENT REPLY,planned,F007,Protocol,standalone,refused
-CLIENT SETINFO,planned,F007,Protocol,standalone,refused
-CLIENT SETNAME,planned,F007,Protocol,standalone,refused
+CLIENT SETINFO,supported,F007,Protocol,standalone,client_setinfo
+CLIENT SETNAME,supported,F007,Protocol,standalone,client_name
 CLIENT TRACKING,planned,F008,Protocol,standalone,refused
 CLIENT TRACKINGINFO,planned,F008,Protocol,standalone,refused
 CLIENT UNBLOCK,planned,F007,Protocol,standalone,refused
@@ -98,10 +98,10 @@ DBSIZE,planned,F009,Engine,standalone,refused
 DEBUG,planned,F014,Engine,standalone,refused
 DECR,planned,F009,Engine,standalone,refused
 DECRBY,planned,F009,Engine,standalone,refused
-DEL,planned,F009,Engine,standalone,refused
+DEL,supported,F009,Engine,standalone,del;binary;binary_keys
 DISCARD,planned,F015,Engine,standalone,refused
 DUMP,planned,F009,Engine,standalone,refused
-ECHO,planned,F007,Protocol,standalone,refused
+ECHO,supported,F007,Protocol,standalone,echo
 EVAL,planned,F019,Runtime,standalone,refused
 EVAL_RO,planned,F019,Runtime,standalone,refused
 EVALSHA,planned,F020,Runtime,standalone,refused
@@ -114,7 +114,7 @@ EXPIRETIME,planned,F027,Engine,standalone,refused
 FAILOVER,planned,F035,Consensus,standalone,refused
 FCALL,planned,F022,Runtime,standalone,refused
 FCALL_RO,planned,F022,Runtime,standalone,refused
-FLUSHALL,planned,F009,Engine,standalone,refused
+FLUSHALL,supported,F009,Engine,standalone,flushall
 FLUSHDB,planned,F009,Engine,standalone,refused
 FUNCTION,planned,F022,Runtime,standalone,refused
 FUNCTION DELETE,planned,F022,Runtime,standalone,refused
@@ -136,14 +136,14 @@ GEORADIUSBYMEMBER,planned,F011,Engine,standalone,refused
 GEORADIUSBYMEMBER_RO,planned,F011,Engine,standalone,refused
 GEOSEARCH,planned,F011,Engine,standalone,refused
 GEOSEARCHSTORE,planned,F011,Engine,standalone,refused
-GET,planned,F009,Engine,standalone,refused
+GET,supported,F009,Engine,standalone,get;binary
 GETBIT,planned,F012,Engine,standalone,refused
 GETDEL,planned,F009,Engine,standalone,refused
 GETEX,planned,F009,Engine,standalone,refused
 GETRANGE,planned,F009,Engine,standalone,refused
 GETSET,planned,F009,Engine,standalone,refused
 HDEL,planned,F010,Engine,standalone,refused
-HELLO,planned,F005,Protocol,standalone,refused
+HELLO,supported,F005,Protocol,standalone,hello;hello_errors;hello_login
 HEXISTS,planned,F010,Engine,standalone,refused
 HGET,planned,F010,Engine,standalone,refused
 HGETALL,planned,F010,Engine,standalone,refused
@@ -162,7 +162,7 @@ HVALS,planned,F010,Engine,standalone,refused
 INCR,planned,F009,Engine,standalone,refused
 INCRBY,planned,F009,Engine,standalone,refused
 INCRBYFLOAT,planned,F009,Engine,standalone,refused
-INFO,planned,F018,Engine,standalone,refused
+INFO,supported,F018,Engine,standalone,info;info_unknown_section
 KEYS,planned,F009,Engine,standalone,refused
 LASTSAVE,planned,F023,Storage,standalone,refused
 LATENCY,planned,F018,Engine,standalone,refused
@@ -195,7 +195,7 @@ MEMORY MALLOC-STATS,planned,F029,Engine,standalone,refused
 MEMORY PURGE,planned,F029,Engine,standalone,refused
 MEMORY STATS,planned,F029,Engine,standalone,refused
 MEMORY USAGE,planned,F029,Engine,standalone,refused
-MGET,planned,F009,Engine,standalone,refused
+MGET,supported,F009,Engine,standalone,mget;binary;binary_keys
 MIGRATE,planned,F009,Engine,standalone,refused
 MODULE,planned,F014,Engine,standalone,refused
 MODULE HELP,planned,F014,Engine,standalone,refused
@@ -205,7 +205,7 @@ MODULE LOADEX,planned,F014,Engine,standalone,refused
 MODULE UNLOAD,planned,F014,Engine,standalone,refused
 MONITOR,planned,F018,Engine,standalone,refused
 MOVE,planned,F009,Engine,standalone,refused
-MSET,planned,F009,Engine,standalone,refused
+MSET,supported,F009,Engine,standalone,mset;binary;binary_keys
 MSETNX,planned,F009,Engine,standalone,refused
 MULTI,planned,F015,Engine,standalone,refused
 OBJECT,planned,F014,Engine,standalone,refused
@@ -223,11 +223,11 @@ PFCOUNT,planned,F012,Engine,standalone,refused
 PFDEBUG,planned,F012,Engine,standalone,refused
 PFMERGE,planned,F012,Engine,standalone,refused
 PFSELFTEST,planned,F012,Engine,standalone,refused
-PING,planned,F007,Protocol,standalone,refused
+PING,supported,F007,Protocol,standalone,ping
 PSETEX,planned,F009,Engine,standalone,refused
 PSUBSCRIBE,planned,F017,Engine,standalone,refused
 PSYNC,planned,F035,Consensus,standalone,refused
-PTTL,planned,F027,Engine,standalone,refused
+PTTL,supported,F027,Engine,standalone,ttl;binary
 PUBLISH,planned,F017,Engine,standalone,refused
 PUBSUB,planned,F017,Engine,standalone,refused
 PUBSUB CHANNELS,planned,F017,Engine,standalone,refused
@@ -237,7 +237,7 @@ PUBSUB NUMSUB,planned,F017,Engine,standalone,refused
 PUBSUB SHARDCHANNELS,planned,F017,Engine,standalone,refused
 PUBSUB SHARDNUMSUB,planned,F017,Engine,standalone,refused
 PUNSUBSCRIBE,planned,F017,Engine,standalone,refused
-QUIT,planned,F007,Protocol,standalone,refused
+QUIT,supported,F007,Protocol,standalone,quit
 RANDOMKEY,planned,F009,Engine,standalone,refused
 READONLY,planned,F014,Engine,standalone,refused
 READWRITE,planned,F014,Engine,standalone,refused
@@ -245,7 +245,7 @@ RENAME,planned,F009,Engine,standalone,refused
 RENAMENX,planned,F009,Engine,standalone,refused
 REPLCONF,planned,F035,Consensus,standalone,refused
 REPLICAOF,planned,F035,Consensus,standalone,refused
-RESET,planned,F007,Protocol,standalone,refused
+RESET,supported,F007,Protocol,standalone,reset
 RESTORE,planned,F009,Engine,standalone,refused
 RESTORE-ASKING,planned,F014,Engine,standalone,refused
 ROLE,planned,F035,Consensus,standalone,refused
@@ -266,13 +266,13 @@ SCRIPT KILL,planned,F020,Runtime,standalone,refused
 SCRIPT LOAD,planned,F020,Runtime,standalone,refused
 SDIFF,planned,F010,Engine,standalone,refused
 SDIFFSTORE,planned,F010,Engine,standalone,refused
-SELECT,planned,F007,Protocol,standalone,refused
-SET,planned,F009,Engine,standalone,refused
+SELECT,supported,F007,Protocol,standalone,select
+SET,supported,F009,Engine,standalone,set;binary;binary_keys;numbers_as_text;set_expiry;set_expired;set_nx;set_xx;set_get;set_forbidden_pairs;set_errors;set_largest_deadline
 SETBIT,planned,F012,Engine,standalone,refused
 SETEX,planned,F009,Engine,standalone,refused
 SETNX,planned,F009,Engine,standalone,refused
 SETRANGE,planned,F009,Engine,standalone,refused
-SHUTDOWN,planned,F014,Engine,standalone,refused
+SHUTDOWN,supported,F014,Engine,standalone,shutdown;shutdown_errors
 SINTER,planned,F010,Engine,standalone,refused
 SINTERCARD,planned,F010,Engine,standalone,refused
 SINTERSTORE,planned,F010,Engine,standalone,refused
@@ -304,7 +304,7 @@ SWAPDB,planned,F009,Engine,standalone,refused
 SYNC,planned,F035,Consensus,standalone,refused
 TIME,planned,F014,Engine,standalone,refused
 TOUCH,planned,F009,Engine,standalone,refused
-TTL,planned,F027,Engine,standalone,refused
+TTL,supported,F027,Engine,standalone,ttl;binary
 TYPE,planned,F009,Engine,standalone,refused
 UNLINK,planned,F009,Engine,standalone,refused
 UNSUBSCRIBE,planned,F017,Engine,standalone,refused

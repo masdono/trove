@@ -36,6 +36,16 @@ pub struct Flags {
     pub check_config: bool,
 }
 
+#[derive(Clone, Default)]
+pub struct PasswordHash(OnceLock<[u8; 32]>);
+
+/// A short password can be guessed from its hash, so it is not shown.
+impl std::fmt::Debug for PasswordHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("(hidden)")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Settings {
     /// The file these settings come from, as an absolute path
@@ -45,7 +55,7 @@ pub struct Settings {
     pub password_file: Option<PathBuf>,
     /// Hash of the password once the file was read: it may be a pipe, which can be read only once.
     /// `password_file` must not change after that.
-    pub password_hash: OnceLock<[u8; 32]>,
+    pub password_hash: PasswordHash,
     pub allow_unauthenticated: bool,
     /// 0: no limit
     pub max_memory: usize,
@@ -65,7 +75,7 @@ impl Default for Settings {
             bind_address: SocketAddr::from(([127, 0, 0, 1], 6379)),
             data_directory: "/var/lib/trove".into(),
             password_file: None,
-            password_hash: OnceLock::new(),
+            password_hash: PasswordHash::default(),
             allow_unauthenticated: false,
             max_memory: 0,
             max_clients: 10_000,
@@ -167,7 +177,7 @@ impl Settings {
             );
             return Ok(None);
         };
-        if let Some(hash) = self.password_hash.get() {
+        if let Some(hash) = self.password_hash.0.get() {
             return Ok(Some(*hash));
         }
         let read = || {
@@ -182,7 +192,7 @@ impl Settings {
             }
             ensure!(!password.is_empty(), "is empty");
             ensure!(password.len() <= MAX_PASSWORD, "is longer than 16 KiB");
-            Ok(Some(*self.password_hash.get_or_init(|| Sha256::digest(&password).into())))
+            Ok(Some(*self.password_hash.0.get_or_init(|| Sha256::digest(&password).into())))
         };
         read().with_context(|| format!("password file {}", path.display()))
     }

@@ -9,6 +9,9 @@ src/crates/trove-scripting/src/(?:runtime|sandbox)\.rs	redis
 src/crates/trove-storage/src/(?:eviction|keyspace)\.rs	add Redis' logarithmic|Like in Redis|Redis glob matching
 src/crates/.*\.rs	[Aa]s in Redis|[Ll]ike Redis|like in Redis
 src/crates/trove-test/src/oracle\.rs	redis:7\.2-alpine@sha256:[0-9a-f]{64}|pub struct Redis|impl Redis|impl Drop for Redis|-> Redis|Redis \{ port: 0, container \}|Redis::start\(None\)
+src/crates/trove-test/src/cases/connection\.rs	%7\\r\\n\$6\\r\\nserver\\r\\n\$5\\r\\nredis\\r\\n\$7\\r\\nversion
+src/crates/trove-test/src/cases/server\.rs	redis_version|redis_mode
+src/crates/trove-test/tests/cases\.rs	trove_test::oracle::Redis|Redis::start\(password\)
 src/crates/trove-core/src/commands/connection\.rs	\(text\("server"\), text\("redis"\)\)
 src/crates/trove-core/src/commands/server\.rs	redis_(?:version|mode)
 src/crates/trove-core/tests/engine\.rs	redis_(?:version|mode)|server\|redis\|version

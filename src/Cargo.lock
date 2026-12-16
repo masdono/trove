@@ -3515,6 +3515,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "trove-cli",
  "trove-core",
  "trove-protocol",
  "trove-storage",

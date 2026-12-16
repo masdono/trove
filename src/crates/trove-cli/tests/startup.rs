@@ -97,6 +97,20 @@ fn password_files() {
 }
 
 /// `<(...)` of a shell is a pipe: its content can be read only once.
+#[test]
+fn debug_hides_the_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("secret");
+    std::fs::write(&file, "pw").unwrap();
+    let settings = load(dir.path(), &format!("[security]\npassword_file = '{}'", file.display())).unwrap();
+    let hash = settings.password_sha256().unwrap().unwrap();
+    let text = format!("{settings:?} {settings:#?}").replace(char::is_whitespace, "");
+    let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+    let list = hash.map(|byte| byte.to_string()).join(",");
+    assert!(text.contains("password_file"), "{text}");
+    assert!(!text.contains(&list) && !text.to_lowercase().contains(&hex), "{text}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn password_from_a_pipe() {
     let dir = tempfile::tempdir().unwrap();

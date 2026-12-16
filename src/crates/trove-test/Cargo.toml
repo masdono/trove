@@ -7,6 +7,7 @@ authors = { workspace = true }
 repository = { workspace = true }
 
 [dependencies]
+trove-cli = { path = "../trove-cli" }
 trove-core = { path = "../trove-core" }
 trove-protocol = { path = "../trove-protocol" }
 trove-storage = { path = "../trove-storage" }

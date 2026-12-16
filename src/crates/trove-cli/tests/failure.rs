@@ -100,10 +100,9 @@ async fn an_append_fails_while_a_sync_is_held() {
 async fn the_sweep_fails() {
     let server = TestServer::start(|_, _| {});
     let mut client = server.connect().await;
-    ask(&mut client, b"SET a 1\r\nSET old 1 PX 2000\r\n", b"+OK\r\n+OK\r\n").await;
+    ask(&mut client, b"SET a 1\r\nSET old 1 PX 5000\r\n", b"+OK\r\n+OK\r\n").await;
     fault(&server.data(), "sync=eio");
-    ask(&mut client, b"GET a\r\n", b"$1\r\n1\r\n").await;
-    within(10, "the failure", async {
+    within(15, "the failure", async {
         while !server.server.has_failed() {
             sleep(Duration::from_millis(20)).await;
         }

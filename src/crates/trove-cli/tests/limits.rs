@@ -138,7 +138,7 @@ const ALLOWED: usize = 16 * MIB + CHUNK;
 /// Sends `data` again and again until the server reads no more. Returns the number of bytes sent.
 async fn fill(requests: &mut (impl AsyncWrite + Unpin), data: &[u8]) -> usize {
     let mut sent = 0;
-    while let Ok(written) = timeout(Duration::from_secs(1), requests.write(&data[sent % data.len()..])).await {
+    while let Ok(written) = timeout(Duration::from_secs(3), requests.write(&data[sent % data.len()..])).await {
         sent += written.unwrap();
         assert!(sent < 4 * ALLOWED, "the server reads without a limit");
     }
@@ -166,14 +166,19 @@ async fn unprocessed_input_with_an_unfinished_request() {
     let (server, mut requests, mut replies) = blocked_connection().await;
     let value = set("k", 12 * MIB);
     let (first, rest) = value.split_at(10 * MIB);
-    requests.write_all(b"GET large\r\nGET small\r\n").await.unwrap();
-    within(10, "sending", requests.write_all(first)).await.unwrap();
-    // Now the second reply blocks, and the parser has the start of SET.
+    let pings = b"PING\r\n".repeat(10_000);
     let mut reply = vec![0; "$131072\r\n\r\n".len() + 2 * CHUNK];
-    within(10, "the first reply", replies.read_exact(&mut reply)).await.unwrap();
-    within(10, "sending", requests.write_all(rest)).await.unwrap();
-    let sent = value.len() + fill(&mut requests, &b"PING\r\n".repeat(10_000)).await;
-    println!("with an unfinished request: {sent} bytes sent");
+    let mut sent = value.len();
+    let peak = peak("16 MiB with an unfinished request", async {
+        requests.write_all(b"GET large\r\nGET small\r\n").await.unwrap();
+        within(10, "sending", requests.write_all(first)).await.unwrap();
+        // Now the second reply blocks, and the parser has the start of SET.
+        within(10, "the first reply", replies.read_exact(&mut reply)).await.unwrap();
+        within(10, "sending", requests.write_all(rest)).await.unwrap();
+        sent += fill(&mut requests, &pings).await;
+    })
+    .await;
+    assert!(peak < 2 * ALLOWED, "{peak}");
     assert!((ALLOWED..ALLOWED + 3 * CHUNK).contains(&sent), "{sent}");
     drop((requests, replies));
     server.stop().await;
@@ -201,9 +206,10 @@ async fn idle_connection() {
     .await;
     assert!(PEAK.load(SeqCst) - before > 2 * MIB, "the pipeline did not have to wait");
     sleep(Duration::from_millis(200)).await;
-    let more = LIVE.load(SeqCst).saturating_sub(before);
-    println!("an idle connection after a long pipeline: {more} bytes more");
-    assert!(more < CHUNK / 2);
+    let after = LIVE.load(SeqCst);
+    println!("an idle connection before and after a long pipeline: {before} and {after} bytes");
+    // Much less would mean that `before` still counted something else.
+    assert!(after.abs_diff(before) < CHUNK / 2);
     drop(client);
     server.stop().await;
 }

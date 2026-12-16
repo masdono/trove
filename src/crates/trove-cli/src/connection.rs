@@ -160,6 +160,9 @@ impl<S: AsyncRead + AsyncWrite> Connection<'_, S> {
                 }
             }
             let later = self.later.back().map_or(0, |last| (self.later.len() - 1) * CHUNK + last.len());
+            // Counts received bytes. The memory for them can be more: measured up to 1.5 times the
+            // allowance with one large argument that grows, 1.76 times while it moves to a larger
+            // place, and still more with many tiny arguments.
             let may_read = !self.ended && self.input.len() + later + self.parser.held() < allowed;
             tokio::select! {
                 biased;
