@@ -2,6 +2,7 @@
 #![allow(dead_code)] // Each test file uses another part.
 
 use std::future::Future;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -14,6 +15,13 @@ use trove_cli::{Server, Settings};
 
 pub async fn within<T>(seconds: u64, what: &str, future: impl Future<Output = T>) -> T {
     timeout(Duration::from_secs(seconds), future).await.unwrap_or_else(|_| panic!("too slow: {what}"))
+}
+
+async fn connect_with(address: SocketAddr, buffers: u32) -> TcpStream {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(buffers).unwrap();
+    socket.set_send_buffer_size(buffers).unwrap();
+    socket.connect(address).await.unwrap()
 }
 
 /// Replaces the faults of the journal under this data folder.
@@ -78,10 +86,7 @@ impl TestServer {
 
     /// With small buffers on the side of the client
     pub async fn connect_small(&self) -> TcpStream {
-        let socket = TcpSocket::new_v4().unwrap();
-        socket.set_recv_buffer_size(16 * 1024).unwrap();
-        socket.set_send_buffer_size(16 * 1024).unwrap();
-        socket.connect(([127, 0, 0, 1], self.server.port).into()).await.unwrap()
+        connect_with(([127, 0, 0, 1], self.server.port).into(), 16 << 10).await
     }
 
     /// A connection whose first read returns all of `pipeline` for certain
@@ -153,6 +158,11 @@ impl Program {
 
     pub async fn connect(&self) -> TcpStream {
         TcpStream::connect(&self.address).await.unwrap()
+    }
+
+    /// With buffers of this size on the side of the client
+    pub async fn connect_with(&self, buffers: u32) -> TcpStream {
+        connect_with(self.address.parse().unwrap(), buffers).await
     }
 
     /// Sends a signal such as `TERM`.

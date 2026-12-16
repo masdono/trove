@@ -4,13 +4,15 @@ mod common;
 
 use common::*;
 use std::io::Result;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
+use tokio::process::Command;
 use tokio::task::JoinHandle;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 /// For every key `c<client>:<n>` that was sent: whether its command was confirmed. The client
 /// writes n = 0, 4, 8, ... with SET, and the three between them with one MSET.
@@ -125,6 +127,120 @@ async fn signals_while_clients_write() {
     }
 }
 
+/// A server with the value `large` of 1 MiB, and a client that has asked for it `count` times. Its
+/// reply has begun to arrive. After it, the client has sent one more SET.
+async fn large_reply(dir: &Path, count: usize) -> (Program, TcpStream) {
+    let program = Program::start(dir).await;
+    let mut client = program.connect_with(128 << 10).await;
+    client.write_all(&set("large", 1 << 20)).await.unwrap();
+    expect(&mut client, b"+OK\r\n").await;
+    client.write_all(format!("MGET{}\r\nSET after 1\r\n", " large".repeat(count)).as_bytes()).await.unwrap();
+    expect(&mut client, format!("*{count}\r\n").as_bytes()).await;
+    (program, client)
+}
+
+/// Stops the program, which must end with 0 and well before its limit of 10 seconds. The value of
+/// `large_reply` must be there after another start, and the SET behind it must not have been run.
+/// Returns how long the stop took.
+async fn stop_in_time(mut program: Program, dir: &Path) -> Duration {
+    let start = Instant::now();
+    program.signal("TERM").await;
+    assert_eq!(program.exit_code().await, Some(0));
+    let took = start.elapsed();
+    assert!(took < Duration::from_millis(9000), "{took:?}");
+
+    let program = Program::start(dir).await;
+    let mut client = program.connect().await;
+    client.write_all(b"STRLEN large\r\nEXISTS after\r\n").await.unwrap();
+    expect(&mut client, b":1048576\r\n:0\r\n").await;
+    took
+}
+
+/// How long a stop takes while a client does not read. One that is not held up at all needs at most 1 s.
+const WITHOUT_READING: std::ops::Range<Duration> = Duration::from_millis(1500)..Duration::from_secs(5);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sigterm_with_a_client_that_does_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (program, _client) = large_reply(dir.path(), 200).await;
+    let took = stop_in_time(program, dir.path()).await;
+    assert!(WITHOUT_READING.contains(&took), "{took:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sigterm_with_a_client_that_never_logged_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let (secret, config) = (dir.path().join("secret"), dir.path().join("trove.toml"));
+    std::fs::write(&secret, "pw").unwrap();
+    std::fs::write(&config, format!("[security]\npassword_file = {secret:?}\n")).unwrap();
+    let start = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_trove-server"));
+        command.arg("--config").arg(&config);
+        Program::run(command, dir.path())
+    };
+    let mut program = start().await;
+    let mut other = program.connect().await;
+    other.write_all(b"AUTH pw\r\nSET a 1\r\n").await.unwrap();
+    expect(&mut other, b"+OK\r\n+OK\r\n").await;
+
+    // Once the server takes no more input, it waits for this client to read.
+    let mut client = program.connect_with(16 << 10).await;
+    let requests = b"X\r\n".repeat(10_000);
+    within(30, "the server reads no more", async {
+        while let Ok(written) = timeout(Duration::from_secs(1), client.write_all(&requests)).await {
+            written.unwrap();
+        }
+        client.peek(&mut [0]).await.unwrap();
+    })
+    .await;
+    let stop = Instant::now();
+    program.signal("TERM").await;
+    assert_eq!(program.exit_code().await, Some(0));
+    let took = stop.elapsed();
+    assert!(WITHOUT_READING.contains(&took), "{took:?}");
+
+    let program = start().await;
+    let mut other = program.connect().await;
+    other.write_all(b"AUTH pw\r\nGET a\r\n").await.unwrap();
+    expect(&mut other, b"+OK\r\n$1\r\n1\r\n").await;
+}
+
+/// A client that reads 2.5 MiB per second gets a reply of 10 MiB, for which it needs longer than
+/// a client that does not read may take.
+#[tokio::test(flavor = "multi_thread")]
+async fn sigterm_with_a_client_that_reads_slowly() {
+    let dir = tempfile::tempdir().unwrap();
+    let (program, mut client) = large_reply(dir.path(), 10).await;
+    let reader = tokio::spawn(async move {
+        let mut got = Vec::new();
+        while let Ok(1..) = (&mut client).take(256 << 10).read_to_end(&mut got).await {
+            sleep(Duration::from_millis(100)).await;
+        }
+        got
+    });
+    let took = stop_in_time(program, dir.path()).await;
+    assert!(took > Duration::from_millis(2500), "{took:?}");
+    let got = within(20, "the end of the connection", reader).await.unwrap();
+    let value = [b"$1048576\r\n", &vec![b'v'; 1 << 20][..], b"\r\n"].concat();
+    assert!(got == value.repeat(10), "{} bytes", got.len());
+}
+
+/// Nor can a client that always takes a little, but would need far too long.
+#[tokio::test(flavor = "multi_thread")]
+async fn sigterm_with_a_client_that_reads_too_slowly() {
+    let dir = tempfile::tempdir().unwrap();
+    let (program, mut client) = large_reply(dir.path(), 200).await;
+    let reader = tokio::spawn(async move {
+        let mut part = vec![0; 256 << 10];
+        while client.read_exact(&mut part).await.is_ok() {
+            sleep(Duration::from_millis(100)).await;
+        }
+    });
+    let took = stop_in_time(program, dir.path()).await;
+    assert!(took > Duration::from_secs(6), "{took:?}");
+    within(20, "the end of the connection", reader).await.unwrap();
+}
+
 #[cfg(feature = "faults")]
 #[tokio::test(flavor = "multi_thread")]
 async fn sigterm_while_a_sync_hangs() {
@@ -174,4 +290,26 @@ async fn stop_between_the_commands_of_a_pipeline() {
     client.write_all(b"MGET a b\r\n").await.unwrap();
     expect(&mut client, b"*2\r\n$1\r\n1\r\n$-1\r\n").await;
     again.stop().await;
+}
+
+/// If a sync ends only after the time for sending is over, the first piece of the replies is still sent.
+#[cfg(feature = "faults")]
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_with_a_slow_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = Program::start(dir.path()).await;
+    let mut client = program.connect().await;
+    client.write_all(&set("large", 8 << 20)).await.unwrap();
+    expect(&mut client, b"+OK\r\n").await;
+    fault(dir.path(), "sync=hold");
+    client.write_all(b"GETSET large small\r\n").await.unwrap();
+    wait_for_hit(dir.path(), "sync=hold").await;
+    program.signal("TERM").await;
+    sleep(Duration::from_secs(8)).await;
+    fault(dir.path(), "");
+    expect(&mut client, b"$8388608\r\nvvvv").await;
+    let mut rest = Vec::new();
+    let _ = within(10, "the end", client.read_to_end(&mut rest)).await;
+    assert!(rest.len() < 128 << 10, "{} bytes", rest.len());
+    assert_eq!(program.exit_code().await, Some(0));
 }

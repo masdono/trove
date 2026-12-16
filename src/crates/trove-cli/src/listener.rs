@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
 use trove_core::engine::{Engine, EngineConfig};
 use trove_storage::{Journal, JournalConfig, Keyspace};
 
@@ -27,8 +28,9 @@ pub struct Shared {
     pub(crate) stall_timeout: Duration,
     /// Groups of requests that were run and wait for the journal
     pub(crate) waiting: AtomicUsize,
-    stopping: AtomicBool,
-    stopped: watch::Sender<bool>,
+    pub(crate) stopping: AtomicBool,
+    /// When the stop began
+    stopped: watch::Sender<Option<Instant>>,
     /// `Server::wait` has its result
     finished: Arc<AtomicBool>,
 }
@@ -40,6 +42,8 @@ impl Shared {
         if self.stopping.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.engine.stop();
+        let now = Instant::now();
         let finished = self.finished.clone();
         let limit = std::thread::Builder::new().name("stop-limit".into()).spawn(move || {
             std::thread::sleep(STOP_LIMIT);
@@ -51,13 +55,15 @@ impl Shared {
         if limit.is_err() {
             std::process::exit(1);
         }
-        self.engine.stop();
-        self.stopped.send_replace(true);
+        self.stopped.send_replace(Some(now));
         // Nor here: the replies of SHUTDOWN's connection and `Server::wait` would wait for it.
     }
 
-    pub(crate) async fn stopped(&self) {
-        let _ = self.stopped.subscribe().wait_for(|stopped| *stopped).await;
+    /// Waits for the stop and returns when it began.
+    pub(crate) async fn stopped(&self) -> Instant {
+        let mut stopped = self.stopped.subscribe();
+        let began = stopped.wait_for(Option::is_some).await.expect("the sender is in self");
+        began.expect("just checked")
     }
 }
 
@@ -115,7 +121,7 @@ impl Server {
             stall_timeout: settings.stall_timeout,
             waiting: AtomicUsize::new(0),
             stopping: AtomicBool::new(false),
-            stopped: watch::Sender::new(false),
+            stopped: watch::Sender::new(None),
             finished: Arc::default(),
         });
         let (alive, ended) = mpsc::channel(1);

@@ -20,6 +20,10 @@ const CHUNK: usize = 64 * 1024;
 const INPUT_BEFORE_LOGIN: usize = 256 * 1024;
 /// How long to wait for the client to close after the last reply
 const LINGER: Duration = Duration::from_secs(1);
+/// While the server stops: how long a client may accept no byte, and when sending ends at the
+/// latest, counted from the beginning of the stop. With `LINGER` it must fit into the limit of the stop.
+const STOP_STALL: Duration = Duration::from_secs(2);
+const STOP_SEND: Duration = Duration::from_secs(7);
 
 /// Requests that were run together: their replies, and the highest entry one of them waits for
 #[derive(Default)]
@@ -107,6 +111,10 @@ impl<S: AsyncRead + AsyncWrite> Connection<'_, S> {
     /// the replies. An error: close at once.
     fn execute(&mut self, group: &mut Group) -> Result<bool> {
         while group.len < CHUNK {
+            // The engine would refuse a request, but input that is none can be long, too.
+            if self.shared.stopping.load(Ordering::SeqCst) {
+                return Ok(true);
+            }
             let limits = Limits { logged_in: self.session.logged_in(), max_request: self.shared.max_request };
             let args = match self.parser.next(&mut self.input, &limits) {
                 Ok(Some(args)) => args,
@@ -147,7 +155,9 @@ impl<S: AsyncRead + AsyncWrite> Connection<'_, S> {
         let mut writers = replies.into_iter().map(|(reply, version)| ReplyWriter::new(reply, version));
         let mut writer = writers.next();
         let mut out = BytesMut::new();
-        let mut deadline = Instant::now() + self.shared.stall_timeout;
+        let mut stall = self.shared.stall_timeout;
+        let mut deadline = Instant::now() + stall;
+        let mut limit = None;
         loop {
             if out.is_empty() {
                 while let Some(current) = writer.as_mut().filter(|_| out.len() < CHUNK) {
@@ -158,6 +168,11 @@ impl<S: AsyncRead + AsyncWrite> Connection<'_, S> {
                 if out.is_empty() {
                     return Ok(());
                 }
+                // Not left to the timer, because a fast client can always accept more of a huge reply.
+                // After a slow sync what is in `out` is still tried once, which is all of most replies.
+                if limit.is_some_and(|limit| limit <= Instant::now()) {
+                    return Err(ErrorKind::TimedOut.into());
+                }
             }
             let later = self.later.back().map_or(0, |last| (self.later.len() - 1) * CHUNK + last.len());
             // Counts received bytes. The memory for them can be more: measured up to 1.5 times the
@@ -166,11 +181,18 @@ impl<S: AsyncRead + AsyncWrite> Connection<'_, S> {
             let may_read = !self.ended && self.input.len() + later + self.parser.held() < allowed;
             tokio::select! {
                 biased;
+                stopped = self.shared.stopped(), if limit.is_none() => {
+                    let progress = deadline - stall;
+                    stall = stall.min(STOP_STALL);
+                    deadline = (progress.max(stopped) + stall).min(stopped + STOP_SEND);
+                    limit = Some(stopped + STOP_SEND);
+                }
                 written = self.writer.write(&out) => match written? {
                     0 => return Err(ErrorKind::WriteZero.into()),
                     written => {
                         out.advance(written);
-                        deadline = Instant::now() + self.shared.stall_timeout;
+                        let next = Instant::now() + stall;
+                        deadline = limit.map_or(next, |limit| next.min(limit));
                     }
                 },
                 _ = sleep_until(deadline) => return Err(ErrorKind::TimedOut.into()),
