@@ -269,6 +269,8 @@ the same hand-written cases and compares the raw bytes of every reply. Each case
 - One more difference is allowed, accepted by the user on 2026-12-16, and has no case, because it depends on the C library Trove is built with: INCRBYFLOAT with hexadecimal numbers at the edge of `long double`, as the increment or as the stored value.
   Built against glibc, Trove answers `ERR value is not a valid float` and changes nothing. Redis 7.2.17 (musl) answers `ERR increment would produce NaN or Infinity` for numbers that are slightly too large (from `0x1p16384` to about `0x1p16473`),
   and counts numbers that are slightly too small (from about `0x1.8p-16447` to `0x1.8p-16545`) as 0. Decimal numbers are not affected.
+- `expired_keys` in INFO counts only the keys that the background task removes; this too was accepted by the user on 2026-12-16. Redis also counts a key as soon as a command finds it expired. An expired key that is
+  overwritten before the background task reaches it is therefore never counted by Trove. INFO is checked as `own`, so no case compares this.
 - `src/contract/support.csv` has a row for every command and subcommand in the recorded JSON: name, `supported` or `planned`, PRD feature, owner, mode
   (`standalone`) and, for a supported one, the names of its cases (for a planned one, the test that checks its refusal, which runs on Trove alone and is not a comparison case); flags and version are in the JSON.
   The contract test fails if a row is missing, surplus or incomplete, if a supported one has no handler, no successful case or, where
