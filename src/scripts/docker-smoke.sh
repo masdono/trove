@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Builds the image from the staged files and runs what the README shows: the quick start, Compose, and Compose with a
-# password. Needs Docker, cargo and the free port 6379. Removes everything it created, and nothing else.
+# password. Needs Docker, cargo and the free port 6379. Removes the containers, images, volumes and networks it created,
+# and nothing else; Docker's build cache and the build output in src/target stay.
+# An argument is the start of their random name.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-NAME=trove-smoke-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
+NAME=${1:-trove-smoke}-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 export CARGO_TARGET_DIR=$PWD/src/target
 unset ${!COMPOSE_@} ${!TROVE_@} # They would change what the README shows
 export COMPOSE_PROJECT_NAME=$NAME # Goes before the name in the Compose file
@@ -19,7 +21,7 @@ clean_up() {
   trap '' INT TERM
   set +e
   if [ -n "$server" ]; then kill "$server" && wait "$server"; fi
-  docker rm -f "$NAME"
+  docker rm -fv "$NAME"
   if [ -n "$dir" ]; then
     (cd "$dir/src" && $COMPOSE down --volumes --rmi local --timeout 10)
     rm -rf "$dir"

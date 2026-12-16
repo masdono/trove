@@ -37,15 +37,18 @@ clean_up() {
     kill -KILL -- "-$job"
     failed+=("$name (stopped)")
   fi
-  timeout -k 5 60 docker rm -f "$NAME"
-  timeout -k 5 60 docker ps -aq --filter "label=$NAME" | timeout -k 5 60 xargs -r docker rm -f
+  timeout -k 5 60 docker rm -fv "$NAME"
+  timeout -k 5 60 docker ps -aq --filter "label=$NAME" | timeout -k 5 60 xargs -r docker rm -fv
 } > /dev/null 2>&1
 
 # Runs at every end of the script
 finish() {
   clean_up
-  if ! left=$(timeout -k 5 60 docker ps -aq --filter "label=$NAME") || [ -n "$left" ]; then
-    failed+=("removing the containers with the label $NAME")
+  # By label those of the tests, by name those of docker-smoke.sh
+  if ! left=$(for filter in "label=$NAME" "name=$NAME"; do
+    timeout -k 5 60 docker ps -a --filter "$filter" --format '{{.Names}}' || exit 1
+  done) || [ -n "$left" ]; then
+    failed+=("removing the containers of this run: ${left:-Docker does not list them}")
   fi
   if [ ${#failed[@]} -gt 0 ]; then
     printf 'test-all.sh: FAILED: %s\n' "${failed[@]}"
@@ -69,7 +72,7 @@ part() {
 
 migration() {
   local port
-  docker run -d --rm --name "$NAME" --label "$NAME" -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1::5432 postgres:16-alpine || return 1
+  docker run -d --rm --name "$NAME" -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1::5432 postgres:16-alpine || return 1
   port=$(docker port "$NAME" 5432 | head -1)
   port=${port##*:}
   [ -n "$port" ] || return 1
@@ -85,4 +88,4 @@ part "workspace with faults" cargo test --workspace --locked --no-fail-fast --fe
 part "contract_recording" cargo test -p trove-test --locked --test contract_recording -- --ignored
 part "cases" cargo test -p trove-test --locked --test cases -- --ignored
 part "migration" migration
-part "docker-smoke.sh" scripts/docker-smoke.sh
+part "docker-smoke.sh" scripts/docker-smoke.sh "$NAME-smoke"

@@ -61,8 +61,8 @@ docker compose -f docker/docker-compose.yml -f docker/docker-compose.password.ym
 
 ### Kubernetes
 
-For a service named `trove`, Kubernetes sets variables such as `TROVE_PORT` in every pod. The server takes them for
-unknown settings and does not start. Set `enableServiceLinks: false` in the pod, or give the service another name.
+For a service named `trove`, Kubernetes sets variables such as `TROVE_PORT` in the pods that start after it. The server
+takes them for unknown settings and does not start. Set `enableServiceLinks: false` in the pod.
 
 ## Commands
 
@@ -208,4 +208,4 @@ control plane will use, it is in the Compose profile `planned`, which a normal s
 
 ## License
 
-MIT
+Apache License 2.0, see [LICENSE](../LICENSE).

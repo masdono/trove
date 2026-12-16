@@ -66,7 +66,7 @@ impl Redis {
 
 impl Drop for Redis {
     fn drop(&mut self) {
-        let _ = Command::new("docker").args(["rm", "-f", &self.container]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        let _ = Command::new("docker").args(["rm", "-fv", &self.container]).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
 }
 

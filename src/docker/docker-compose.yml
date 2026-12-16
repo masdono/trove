@@ -22,7 +22,8 @@ services:
       retries: 3
     stop_grace_period: 30s
 
-  # Planned: the server does not use PostgreSQL or the console yet.
+  # Planned: the server does not use PostgreSQL or the console yet. The image of the console cannot be built, because
+  # src/console/package-lock.json is missing.
   postgres:
     profiles: [planned]
     image: postgres:16-alpine
@@ -31,7 +32,7 @@ services:
       POSTGRES_USER: trove
       POSTGRES_PASSWORD: trove
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -46,7 +47,7 @@ services:
       context: ../console
       dockerfile: Dockerfile
     ports:
-      - "5173:5173"
+      - "127.0.0.1:5173:5173"
     environment:
       - VITE_API_URL=http://localhost:8080
     depends_on:

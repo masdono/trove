@@ -15,7 +15,9 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - run: src/scripts/check-names.sh
       # The same version as in src/docker/Dockerfile
       - run: rustup toolchain install 1.96 --profile minimal && rustup default 1.96

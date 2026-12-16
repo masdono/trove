@@ -12,7 +12,7 @@ COPY contract ./contract
 RUN cargo build --release --locked -p trove-cli
 
 # Runtime stage
-FROM alpine:3.19
+FROM alpine:3.23
 
 RUN addgroup -g 1000 -S trove && \
     adduser -u 1000 -S trove -G trove && \
