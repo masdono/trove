@@ -101,6 +101,8 @@ pub fn command_docs(_: &mut Ctx<'_>, args: &[Bytes]) -> Result<Reply, Reply> {
 }
 
 /// Takes names and patterns, in any case.
+// ponytail: a pattern is matched under the engine lock, as with KEYS; a huge bracket pattern holds everyone up
+// (1.45 s for 16 MiB). Limit the length of patterns if that gets in the way.
 pub fn config_get(ctx: &mut Ctx<'_>, args: &[Bytes]) -> Result<Reply, Reply> {
     let config = &ctx.engine.config;
     let known: [(&str, String); 7] = [

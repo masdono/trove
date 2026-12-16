@@ -741,7 +741,7 @@ pub struct Journal {
     shared: Arc<Shared>,
     flusher: tokio::task::JoinHandle<()>,
     /// Held for the life of the journal; two writers would corrupt it
-    _lock: File,
+    lock: File,
 }
 
 impl Drop for Journal {
@@ -751,6 +751,11 @@ impl Drop for Journal {
         // that has not started, before the directory lock is released to another journal.
         let _guard = self.shared.sync_lock.lock();
         self.shared.fail();
+        // Closing the file is not enough: a program that another thread is just starting has a copy of
+        // it until its exec. Nothing can write or sync any more, because the journal has failed.
+        if let Err(e) = self.lock.unlock() {
+            tracing::warn!(error = %e, "could not unlock the journal folder");
+        }
     }
 }
 
@@ -835,7 +840,7 @@ impl Journal {
             faults,
         });
         let flusher = tokio::spawn(shared.clone().run_flusher());
-        Ok(Self { shared, flusher, _lock: lock })
+        Ok(Self { shared, flusher, lock })
     }
 
     /// Get current term
@@ -1348,6 +1353,17 @@ mod tests {
         drop(journal);
         assert!(shared.sync_file(&file, 1, epoch).is_err());
         assert_eq!(std::fs::read(dir.path().join("COMMITTED")).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn closing_unlocks_the_folder_although_a_copy_of_the_lock_is_open() {
+        let dir = TempDir::new().unwrap();
+        let config = JournalConfig { directory: dir.path().to_path_buf(), ..Default::default() };
+        let journal = Journal::new(config.clone()).unwrap();
+        let _copy = journal.lock.try_clone().unwrap();
+        assert!(matches!(Journal::new(config.clone()), Err(JournalError::Locked(_))));
+        drop(journal);
+        Journal::new(config).unwrap();
     }
 
     #[tokio::test]
