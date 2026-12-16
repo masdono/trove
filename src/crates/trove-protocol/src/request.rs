@@ -170,7 +170,7 @@ fn integer(text: &[u8]) -> Option<i64> {
 }
 
 /// Splits an inline command with the quoting rules of `sdssplitargs`; None = unbalanced quotes.
-fn split_inline(line: &[u8]) -> Option<Vec<Bytes>> {
+pub fn split_inline(line: &[u8]) -> Option<Vec<Bytes>> {
     let space = |byte: u8| byte.is_ascii_whitespace() || byte == 0x0b;
     let mut args = Vec::new();
     let mut at = 0;

@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::Read;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 use tracing::Level;
@@ -180,20 +180,26 @@ impl Settings {
         if let Some(hash) = self.password_hash.0.get() {
             return Ok(Some(*hash));
         }
-        let read = || {
-            let mut password = Vec::new();
-            // Enough to see that it is too long, with a line end behind it
-            File::open(path)?.take(MAX_PASSWORD as u64 + 3).read_to_end(&mut password)?;
-            if password.last() == Some(&b'\n') {
-                password.pop();
-                if password.last() == Some(&b'\r') {
-                    password.pop();
-                }
-            }
-            ensure!(!password.is_empty(), "is empty");
-            ensure!(password.len() <= MAX_PASSWORD, "is longer than 16 KiB");
-            Ok(Some(*self.password_hash.0.get_or_init(|| Sha256::digest(&password).into())))
-        };
-        read().with_context(|| format!("password file {}", path.display()))
+        let password = read_password(path)?;
+        Ok(Some(*self.password_hash.0.get_or_init(|| Sha256::digest(&password).into())))
     }
+}
+
+/// The content of a password file without one final line end
+pub fn read_password(path: &Path) -> Result<Vec<u8>> {
+    let read = || {
+        let mut password = Vec::new();
+        // Enough to see that it is too long, with a line end behind it
+        File::open(path)?.take(MAX_PASSWORD as u64 + 3).read_to_end(&mut password)?;
+        if password.last() == Some(&b'\n') {
+            password.pop();
+            if password.last() == Some(&b'\r') {
+                password.pop();
+            }
+        }
+        ensure!(!password.is_empty(), "is empty");
+        ensure!(password.len() <= MAX_PASSWORD, "is longer than 16 KiB");
+        Ok(password)
+    };
+    read().with_context(|| format!("password file {}", path.display()))
 }
