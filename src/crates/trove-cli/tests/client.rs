@@ -129,7 +129,7 @@ async fn help_names_the_safe_ways() {
     let output = finish(command(1, &["--help"]), b"").await;
     let help = String::from_utf8(output.out).unwrap();
     assert_eq!(output.code, Some(0));
-    for text in ["-h <host>", "TROVE_CLI_PASSWORD", "--password-file", "stdin"] {
+    for text in ["-h <host>", "TROVE_CLI_PASSWORD", "--password-file", "stdin", "typed at a terminal"] {
         assert!(help.contains(text), "{text}: {help}");
     }
     let mut with_password = command(1, &["--help"]);
@@ -304,10 +304,18 @@ async fn connections_that_fail() {
     assert_eq!((output.code, output.out), (Some(0), b"PONG\n".to_vec()));
 }
 
-/// As a server does that has no AUTH: long arguments come back cut off.
+/// The first is what a server says that has no AUTH: long arguments come back cut off.
 #[tokio::test(flavor = "multi_thread")]
-async fn hides_errors_that_repeat_the_password() {
-    for error in [&b"-ERR Unknown command 'AUTH', with args beginning with: 'hunt\r\n"[..], b"-ERR no hunter2\r\n", b":hunter2\r\n"] {
+async fn never_shows_a_password_in_the_reply_to_a_login() {
+    for error in [
+        &b"-ERR Unknown command 'AUTH', with args beginning with: 'hunt\r\n"[..],
+        b"-ERR no hunter2\r\n",
+        b"!14\r\nERR no hunter2\r\n",
+        b":hunter2\r\n",
+        b"+hunter2\r\n",
+        b"$7\r\nhunter2\r\n",
+        b"$-1\r\n",
+    ] {
         let mut ping = command(answering(vec![error]).await, &["ping"]);
         ping.env("TROVE_CLI_PASSWORD", "hunter2");
         let output = finish(ping, b"").await;
@@ -320,6 +328,45 @@ async fn hides_errors_that_repeat_the_password() {
             assert!(output.code == Some(1) && out.contains("not ") && !out.contains("hunt"), "{out}");
         }
     }
+
+    // Replies that only look like a known one
+    let wrong = "WRONGPASS invalid username-password pair or user is disabled.\n\n";
+    for (line, reply, code, shown) in [
+        ("auth hunter2\n", &b"-WRONGPASS hunter2\r\n"[..], 1, wrong),
+        ("hello 3 auth default hunter2\n", b"-WRONGPASS invalid username-password pair or user is disabled. hunter2\r\n", 1, wrong),
+        ("hello 3 auth default hunter2\n", b"%1\r\n+server\r\n+hunter2\r\n", 0, "OK\n"),
+        ("hello 2 auth default hunter2\n", b"*2\r\n+server\r\n+hunter2\r\n", 0, "OK\n"),
+    ] {
+        let output = finish(command(answering(vec![reply]).await, &[]), line.as_bytes()).await;
+        assert_eq!((output.code, String::from_utf8(output.out).unwrap(), output.err), (Some(code), shown.into(), String::new()), "{line}");
+    }
+    // A list is no success of AUTH.
+    let mut ping = command(answering(vec![b"*0\r\n", b"+PONG\r\n"]).await, &["ping"]);
+    ping.env("TROVE_CLI_PASSWORD", "hunter2");
+    let output = finish(ping, b"").await;
+    assert_eq!((output.code, output.out), (Some(1), vec![]));
+    let mut ping = command(answering(vec![b"-WRONGPASS hunter2\r\n"]).await, &["ping"]);
+    ping.env("TROVE_CLI_PASSWORD", "hunter2");
+    let output = finish(ping, b"").await;
+    assert!(output.code == Some(1) && output.err.contains("WRONGPASS invalid") && !output.err.contains("hunt"), "{}", output.err);
+}
+
+/// The password may be a word of the usual error.
+#[tokio::test(flavor = "multi_thread")]
+async fn shows_the_usual_login_errors() {
+    let server = TestServer::start(|settings, dir| {
+        std::fs::write(dir.join("secret"), "right").unwrap();
+        settings.password_file = Some(dir.join("secret"));
+    });
+    let wrong = b"WRONGPASS invalid username-password pair or user is disabled.\n\n";
+    for line in [&b"auth user\n"[..], b"auth user x\n", b"hello 3 auth default pair\n"] {
+        assert_eq!(lines(&server, line).await, (1, wrong.to_vec()));
+    }
+    server.stop().await;
+    let server = TestServer::start(|_, _| {});
+    let (code, out) = lines(&server, b"auth password\n").await;
+    assert!(code == 1 && out.starts_with(b"ERR AUTH <password> called without any password configured"), "{}", out.escape_ascii());
+    server.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

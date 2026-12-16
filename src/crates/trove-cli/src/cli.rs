@@ -19,7 +19,8 @@ Passwords:
   are therefore refused as arguments. Safe ways to log in:
     --password-file <file>    a file that holds the password
     TROVE_CLI_PASSWORD        an environment variable that holds it
-    AUTH on stdin             as one of the lines that are read when no command is given";
+    AUTH on stdin             as one of the lines that are read when no command is given,
+                              but only from a file or pipe: typed at a terminal it stays visible";
 
 /// Only the options: the command is never shown to clap.
 #[derive(Parser)]
@@ -76,11 +77,17 @@ fn has_password(command: &[impl AsRef<[u8]>]) -> bool {
     first.eq_ignore_ascii_case(b"auth") || first.eq_ignore_ascii_case(b"hello") && words.any(|word| word.eq_ignore_ascii_case(b"auth"))
 }
 
-/// Whether this error for a login may show the password: the error for an unknown command repeats the
-/// arguments, maybe cut off.
-fn repeats_password(args: &[impl AsRef<[u8]>], error: &[u8]) -> bool {
-    let contains = |part: &[u8]| !part.is_empty() && error.windows(part.len()).any(|found| found == part);
-    has_password(args) && (String::from_utf8_lossy(error).to_lowercase().contains("unknown command") || args[1..].iter().any(|arg| contains(arg.as_ref())))
+/// What is shown of the reply to a login. Only texts of our own: the server may repeat the password anywhere in its reply.
+fn login_reply(command: &[u8], reply: &RespFrame) -> RespFrame {
+    const WRONG: &str = "WRONGPASS invalid username-password pair or user is disabled.";
+    const NOT_NEEDED: &str = "ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?";
+    match reply {
+        RespFrame::Map(Some(_)) | RespFrame::Array(Some(_)) if command.eq_ignore_ascii_case(b"hello") => RespFrame::SimpleString("OK".into()),
+        RespFrame::SimpleString(text) if text == "OK" => RespFrame::SimpleString("OK".into()),
+        RespFrame::Error(text) | RespFrame::BulkError(text) if text.starts_with(b"WRONGPASS") => RespFrame::error(WRONG),
+        RespFrame::Error(text) | RespFrame::BulkError(text) if text == NOT_NEEDED => RespFrame::error(NOT_NEEDED),
+        _ => RespFrame::error("ERR the reply of the server is not shown, because it may repeat the password"),
+    }
 }
 
 /// Clap repeats wrong arguments, and one of them may be a password: `-p` takes it in other programs.
@@ -125,9 +132,7 @@ impl Client {
             match reply {
                 // Neither is the reply to this request.
                 Some(RespFrame::Push(_) | RespFrame::Attribute(_)) => continue,
-                Some(RespFrame::Error(text) | RespFrame::BulkError(text)) if repeats_password(args, &text) => {
-                    return Ok(Some(RespFrame::error("ERR the error of the server is not shown, because it may repeat the password")));
-                }
+                Some(reply) if has_password(args) => return Ok(Some(login_reply(args[0].as_ref(), &reply))),
                 Some(reply) => return Ok(Some(reply)),
                 None => {}
             }
