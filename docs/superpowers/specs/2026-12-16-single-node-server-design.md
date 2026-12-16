@@ -215,7 +215,8 @@ client fits. The reserve is for new journal segments and everything else the ser
 
 **Start:** read the settings, lock and recover the journal, open the port. Any failure exits with 1 and one clear line.
 **Stop** (SIGTERM, SIGINT, SHUTDOWN): accept nothing new, run no further requests, finish the running command, sync, send the replies of all commands that were run, and
-close the journal, exit 0. If that takes more than 10 seconds or the journal fails, the process ends with 1. The time limit must work while a sync hangs: closing or dropping the journal waits for it, so
+close the journal, exit 0. A client that does not read cannot hold this up (accepted by the user on 2026-12-16): one that takes nothing for 2 seconds, or is not done 7 seconds after the stop began, loses the rest of its replies. A client that
+reads steadily but slower than roughly 0.7 MB/s may be cut somewhat before the 7 seconds, because the system reports a full send buffer as writable only once a good part of it is free. If the stop takes more than 10 seconds or the journal fails, the process ends with 1. The time limit must work while a sync hangs: closing or dropping the journal waits for it, so
 the process is ended without either.
 
 ## Command-line client
